@@ -1,0 +1,78 @@
+# RECONSTRUCTED: original lines 1-83 were not photographed. The first policy below and the head of
+# crms-tenant-scheduling are written from docs/architecture.md section 5, not copied.
+# Tenants use the shared gateway only: no LoadBalancer/NodePort Services, no own Gateways/Ingress/ListenerSets.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: crms-tenant-exposure
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/tenant, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingresses"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gateways", "listenersets"]
+  validations:
+    - expression: "request.resource.resource != 'services' || !has(object.spec.type) || !(object.spec.type in ['LoadBalancer', 'NodePort'])"
+      message: "LoadBalancer and NodePort Services are not allowed in tenant namespaces; use an HTTPRoute on the shared gateway."
+    - expression: "request.resource.resource == 'services'"
+      message: "Gateways, ListenerSets and Ingresses are managed by the platform; use an HTTPRoute on the shared gateway."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: crms-tenant-exposure
+spec:
+  policyName: crms-tenant-exposure
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: crms-tenant-scheduling
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/tenant, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  # end of the reconstructed part
+  variables:
+    - name: tenant
+      expression: "namespaceObject.metadata.labels['crms.io/tenant']"
+    - name: tolerations
+      expression: "has(object.spec.tolerations) ? object.spec.tolerations : []"
+  validations:
+    - expression: "!has(object.spec.nodeName) || object.spec.nodeName == ''"
+      message: "spec.nodeName is not allowed in tenant namespaces."
+    - expression: >-
+        variables.tolerations.all(t,
+          !has(t.key) ? !(has(t.operator) && t.operator == 'Exists') :
+          (t.key != 'crms.io/tenant' || (has(t.value) && t.value == variables.tenant)) &&
+          t.key != 'CriticalAddonsOnly')
+      message: "Pods may not tolerate other tenants' dedicated nodes, system nodes, or use a wildcard toleration."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: crms-tenant-scheduling
+spec:
+  policyName: crms-tenant-scheduling
+  validationActions: ["Deny"]

@@ -1,0 +1,20 @@
+# AppProject for platform components (owned by the platform team).
+# Each tenant gets its own, tightly scoped AppProject from gitops/charts/tenant.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-100"
+spec:
+  description: Platform add-ons (networking, autoscaling, policy, observability)
+  sourceRepos: ["*"]
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+  orphanedResources:
+    warn: true

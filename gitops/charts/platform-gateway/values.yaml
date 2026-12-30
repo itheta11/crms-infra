@@ -1,0 +1,72 @@
+# RECONSTRUCTED: original lines 1-31 were not photographed (only "platformRoutes:" and "grafana:" were visible).
+clusterName: ""
+environment: ""
+parentDomain: ""
+platformDomain: ""
+gatewayName: shared
+certificateArns: ""       # comma separated; the first one is the listener default
+loadBalancerSubnetIds: "" # comma separated
+sourceRanges: ""          # comma separated corporate CIDRs
+apexOwner: ""
+pathHostLabel: ""
+
+# Platform UIs on <hostname>.<platformDomain>
+platformRoutes:
+  argocd:
+    enabled: true
+    namespace: argocd
+    hostname: argocd
+    service: argocd-server
+    port: 80
+    healthCheckPath: /healthz
+  grafana:
+    enabled: true
+    namespace: monitoring
+    hostname: grafana
+    service: kube-prometheus-stack-grafana
+    port: 80
+    # end of the reconstructed part
+    healthCheckPath: /api/health
+  # Status page for users (green / amber / red per app), no sign-in. Manifests:
+  # gitops/platform/monitoring/status-page.yaml. external-dns publishes the DNS record from this hostname.
+  status:
+    enabled: true
+    namespace: monitoring
+    hostname: status
+    service: status-page
+    port: 80
+    healthCheckPath: /healthz
+
+# WP-27: corporate sign-in in front of every container app on <pathHostLabel>.<parentDomain> (sample-signin).
+# ONE central oauth2-proxy (namespace sample-signin-signin) owns the whole shared host: it signs people in with the
+# Entra app AZ-AS-SPN-PT-N-app-catalogue and forwards /<app>/... to http://web.<app>.svc:80/... with the
+# signed-in person in X-Forwarded-Email / X-Forwarded-User (never tokens). Only tenants with
+# access.signIn: shell are reachable (NetworkPolicy both sides); tenant routes on the shared host are refused.
+# On since WP-27 (user 2026-11-14). Sign-in works once the redirect URI https://<pathHostLabel>.<parentDomain>/oauth2/callback
+# is on the Entra app (U19); until then Entra answers AADSTS50011 for apps on sample-signin (there are none yet).
+# Turning it off flips this AND gitops/charts/tenant signInLayer.enabled in the same PR (scripts/validate.sh checks).
+signInLayer:
+  enabled: true
+  namespace: sample-signin-signin
+  replicas: 2
+  # Public identifiers of the Entra app (same as Argo CD / Grafana). The client secret is read by ESO from
+  # Secrets Manager <clusterName>/platform/entra-app (property client-secret) into this namespace only.
+  clientId: b2f808fc-227f-444f-9fd8-dc76d5e573df
+  entraTenantId: db1e96a8-a3da-442a-930b-235cac24cd5c
+  secretKey: platform/entra-app # -> <clusterName>/platform/entra-app
+  cookieName: _sample-signin_signin
+  sessionHours: 8
+  # RECONSTRUCTED: both image digests were cut off in the photo, so only the tags are kept. Pin the digests again:
+  #   oauth2-proxy  @sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc01...
+  #   nginx         @sha256:e333a5b95605942b5e495645ee54fab02b112081de6dbe45...
+  oauth2ProxyImage: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5
+  # Same digest-pinned image as the status page (no Docker Hub).
+  routerImage: public.ecr.aws/nginx/nginx-unprivileged:1.30.6-alpine-slim
+  # The router resolves web.<app>.svc.cluster.local per request.
+  # RECONSTRUCTED: original line 66 to the end was not photographed.
+  resolver: kube-dns.kube-system.svc.cluster.local
+  # set by gitops/bootstrap/platform-gateway.yaml
+  region: ""
+  secretsRoleArn: ""
+  loadBalancerSubnetCidrs: ""
+  nodeSubnetCidrs: ""

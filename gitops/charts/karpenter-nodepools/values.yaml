@@ -1,0 +1,54 @@
+# RECONSTRUCTED: original lines 1-32 were not photographed (only "linux:", "pools:" and "- name: linux-general" were visible).
+# clusterName, environment, nodeSubnetIds and the node roles are set by gitops/bootstrap/karpenter.yaml.
+clusterName: ""
+environment: ""
+nodeSubnetIds: "" # comma separated
+
+disruption:
+  maxParallel: "10%"
+  # no drift/consolidation Mon-Fri 07:00-19:00 UTC (docs/operations.md)
+  businessHoursFreeze:
+    enabled: true
+    schedule: "0 7 * * mon-fri"
+    duration: 12h
+
+linux:
+  nodeRole: ""
+  amiAlias: bottlerocket@latest
+  rootVolumeGi: 10
+  dataVolumeGi: 100
+  pools:
+    - name: linux-general
+      architectures: ["amd64"]
+      capacityTypes: ["spot", "on-demand"]
+      instanceCategories: ["m", "c", "r"]
+      generationGreaterThan: 5
+      instanceSizes: ["large", "xlarge", "2xlarge", "4xlarge"]
+      # end of the reconstructed part
+      expireAfter: 720h
+      consolidationPolicy: WhenEmptyOrUnderutilized
+      consolidateAfter: 2m
+      limits:
+        cpu: "200"
+        memory: 800Gi
+
+windows:
+  enabled: "true"
+  nodeRole: ""
+  volumeGi: 150 # Windows container images are large
+  securityGroup: windows-shared
+  pools:
+    # Container OS version MUST match the host (process isolation):
+    #   ltsc2022 images -> windows2022 ; ltsc2025 images -> windows2025
+    - name: windows-2022
+      amiAlias: windows2022@latest
+      capacityTypes: ["on-demand"] # Windows boot is slow; spot churn is costly
+      instanceCategories: ["m", "c", "r"]
+      generationGreaterThan: 5 # gen 6+
+      instanceSizes: ["xlarge", "2xlarge", "4xlarge"]
+      expireAfter: 720h
+      consolidationPolicy: WhenEmptyOrUnderutilized
+      consolidateAfter: 30m
+      limits:
+        cpu: "128"
+        memory: 512Gi

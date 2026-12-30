@@ -1,0 +1,179 @@
+# RECONSTRUCTED: original lines 1-10 (header comment) were not photographed. Summary of what the workflow does:
+#   pull request   check only (scripts/validate.sh, no AWS)
+#   merge to main  plan terraform/tenants, scripts/tenant-plan-guard.py (create / update only), apply
+#   any failure    opens a tenant-apply-needs-review issue
+# The platform stack (terraform/platform) is never applied from here.
+# Runbook: docs/tenant-onboarding.md "Automatic apply".
+name: tenant-apply
+
+on:
+  pull_request:
+    paths:
+      - gitops/tenants/**
+      - terraform/tenants/**
+      - terraform/ci/**
+      - scripts/tenant-plan-guard.py
+      - scripts/tests/**
+      - scripts/validate.sh
+      - .github/workflows/tenant-apply.yml
+      # BUG-53: the same validation also covers the status page and the platform rules; run it when those change
+      # (infra #50 changed them without this check and broke it for every later PR).
+      - gitops/platform/monitoring/**
+      - gitops/platform/kube-prometheus-stack/**
+      - gitops/apps/**
+  push:
+    branches: [main]
+    paths:
+      - gitops/tenants/**
+      - terraform/tenants/**
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  TF_VERSION: 1.17.1
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  CLUSTER: crms-eks-poc
+  ACCOUNT: "000000000000"
+  AWS_REGION: us-east-1
+
+jobs:
+  check:
+    name: check (no AWS)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Install helm + kubeconform (pinned checksums)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo helm.tgz https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz
+          echo "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b  helm.tgz" | sha256sum -c -
+          curl -fsSLo kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kc.tgz" | sha256sum -c -
+          mkdir -p bin && tar -xzf helm.tgz -C bin --strip-components=1 linux-amd64/helm && tar -xzf kc.tgz -C bin kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: scripts/validate.sh
+        run: scripts/validate.sh
+
+  apply:
+    name: plan, guard, apply
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One at a time, never cancelled half-way (a cancelled apply can leave the state lock behind).
+    concurrency:
+      group: tenant-apply
+      cancel-in-progress: false
+    # No `environment:` here: it would change the OIDC subject the CI role trusts (…:ref:refs/heads/main).
+    permissions:
+      contents: read
+      id-token: write # OIDC -> crms-infra-tenant-apply
+      issues: write # tenant-apply-needs-review
+    defaults:
+      run:
+        working-directory: terraform/tenants
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.TENANT_APPLY_ROLE_ARN }}
+          role-session-name: tenant-apply-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform init -backend-config=envs/poc.backend.hcl
+
+      # RECONSTRUCTED: the end of the "terraform plan" line (after "-no-color") was cut off in the photo
+      - name: terraform plan
+        run: |
+          terraform plan -lock-timeout=10m -var-file=envs/poc.tfvars -var-file=envs/poc.guardrails.tfvars.json -out=tfplan -no-color > plan.txt
+          terraform show -json tfplan > plan.json
+          grep -E '^(Plan:|No changes)' plan.txt || true
+
+      - name: Plan guard (create / update only)
+        id: guard
+        run: |
+          changes="$(jq '[.resource_changes[]? | select(.mode == "managed" and .change.actions != ["no-op"])] | length' plan.json)"
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"
+          set +e
+          python3 ../../scripts/tenant-plan-guard.py plan.json \
+            --guardrails envs/poc.guardrails.tfvars.json --cluster "$CLUSTER" --account "$ACCOUNT" \
+            --summary guard.md --tenants-out tenants.txt
+          rc=$?
+          set -e
+          cat guard.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ $rc -eq 1 ]]; then
+            echo "::error::Plan guard stopped the apply: a platform engineer must apply this by hand (see the job summary)."
+          fi
+          exit "$rc"
+
+      - name: terraform apply
+        if: steps.guard.outputs.changes != '0'
+        run: terraform apply -lock-timeout=10m -no-color tfplan
+
+      - name: Summary
+        env:
+          CHANGES: ${{ steps.guard.outputs.changes }}
+        run: |
+          {
+            echo
+            if [[ "$CHANGES" == "0" ]]; then
+              echo "**Nothing to apply.**"
+            else
+              echo "**Applied** ${CHANGES} change(s). Tenants touched: $(paste -sd, tenants.txt | sed 's/,/, /g')"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Guard stop, plan error (e.g. a tenant.yaml guard rail) or apply error: tell a human, never retry by itself.
+      - name: Open a tenant-apply-needs-review issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GUARD_OUTCOME: ${{ steps.guard.outcome }}
+        run: |
+          short="${GITHUB_SHA:0:7}"
+          title="Tenant apply needs review (${short})"
+          {
+            echo "The automatic tenant apply did not finish for commit ${GITHUB_SHA}."
+            if [[ -f guard.md ]] && grep -q 'BLOCKED' guard.md; then
+              echo "The plan contains changes a platform engineer must apply by hand (delete, replace, import, or"
+              echo "something outside the tenant shapes). **Nothing was applied.**"
+              echo
+              cat guard.md
+            else
+              echo "A step failed (init, plan or apply; guard: ${GUARD_OUTCOME:-not run}). If the apply step failed, part of the"
+              echo "plan may be applied: re-run the workflow after the fix (it plans again from the real state)."
+            fi
+            echo
+            echo "Run: ${RUN_URL}"
+            echo
+            echo "Runbook: docs/tenant-onboarding.md, section \"Automatic apply\"."
+          } > issue.md
+          gh label create tenant-apply-needs-review --repo "$GITHUB_REPOSITORY" --color B60205 \
+            --description "Automatic tenant apply stopped; a platform engineer must look" 2>/dev/null || true
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label tenant-apply-needs-review \
+            --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file issue.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label tenant-apply-needs-review --body-file issue.md
+          fi

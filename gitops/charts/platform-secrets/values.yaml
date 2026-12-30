@@ -1,0 +1,7 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+# set by gitops/bootstrap/platform-secrets.yaml
+clusterName: ""
+region: ""
+roleArn: ""
+# Git deploy keys: entries { name, url, secret } read from <clusterName>/argocd/<secret> (property sshPrivateKey)
+argocdRepos: []

@@ -1,0 +1,35 @@
+# Upstream Kubernetes Gateway API CRDs (standard channel).
+# Must match the version the AWS Load Balancer Controller is built against.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: gateway-api-crds
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: gateway-api-crds
+    spec:
+      project: platform
+      source:
+        repoURL: https://github.com/kubernetes-sigs/gateway-api.git
+        targetRevision: v1.6.3
+        path: config/crd/standard
+      destination:
+        server: "{{ .server }}"
+      syncPolicy:
+        automated: { prune: false, selfHeal: true } # never auto-delete CRDs
+        syncOptions:
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

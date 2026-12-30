@@ -1,0 +1,80 @@
+{{- /*
+RECONSTRUCTED: original lines 1-66 were not photographed. Only the tail of a MutatingPolicy (variables onSharedNodes
+and tenant, the JSONPatch below) was visible; lines 1-44 may hold another policy that is missing here.
+*/ -}}
+# Tenants with isolation.dedicatedNodes: send their pods to their own NodePool (selector + toleration).
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata:
+  name: crms-dedicated-nodes
+spec:
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/tenant, operator: Exists }
+        - { key: crms.io/dedicated-nodes, operator: In, values: ["true"] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: tenant
+      expression: "namespaceObject.metadata.labels['crms.io/tenant']"
+    - name: onSharedNodes
+      # isolation.sharedNodePods: namespace label shared-node.crms.io/<app.kubernetes.io/name of the pod> (tenant chart)
+      expression: >-
+        has(object.metadata.labels) && 'app.kubernetes.io/name' in object.metadata.labels &&
+        ('shared-node.crms.io/' + object.metadata.labels['app.kubernetes.io/name']) in namespaceObject.metadata.labels
+  # end of the reconstructed part (the ends of the two tolerations lines below were cut off as well)
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          variables.onSharedNodes ? [] :
+          (has(object.spec.nodeSelector) ?
+            [JSONPatch{op: "add", path: "/spec/nodeSelector/" + jsonpatch.escapeKey("crms.io/tenant-pool"), value: variables.tenant}] :
+            [JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"crms.io/tenant-pool": variables.tenant}}]) +
+          (has(object.spec.tolerations) ?
+            [JSONPatch{op: "add", path: "/spec/tolerations/-", value: {"key": "crms.io/tenant", "operator": "Equal", "value": variables.tenant, "effect": "NoSchedule"}}] :
+            [JSONPatch{op: "add", path: "/spec/tolerations", value: [{"key": "crms.io/tenant", "operator": "Equal", "value": variables.tenant, "effect": "NoSchedule"}]}])
+---
+# Reliability / supply-chain best practices for tenant workloads.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: crms-tenant-best-practices
+spec:
+  validationActions: [{{ .Values.bestPracticesAction }}]
+  autogen:
+    podControllers:
+      controllers: ["deployments", "statefulsets", "daemonsets", "jobs", "cronjobs"]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/tenant, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: containers
+      expression: "object.spec.containers"
+    - name: allowedRegistries
+      expression: '{{ toJson .Values.allowedRegistries }}'
+  validations:
+    - expression: >-
+        variables.containers.all(c, has(c.resources) && has(c.resources.requests) &&
+          'cpu' in c.resources.requests && 'memory' in c.resources.requests &&
+          has(c.resources.limits) && 'memory' in c.resources.limits)
+      message: "Containers must set cpu/memory requests and a memory limit (bin-packing + noisy-neighbour protection)."
+    - expression: "variables.containers.all(c, has(c.readinessProbe) && has(c.livenessProbe))"
+      message: "Containers must define readiness and liveness probes (self-healing + zero-downtime rollouts)."
+    # RECONSTRUCTED: the end of the next expression (after "c.image.split('/')[s") was cut off in the photo.
+    - expression: "variables.containers.all(c, c.image.contains('@sha256:') || (!c.image.endsWith(':latest') && c.image.split('/')[size(c.image.split('/')) - 1].contains(':')))"
+      message: "Images must be pinned to a version tag or digest (no :latest)."
+    - expression: >-
+        variables.containers.all(c, variables.allowedRegistries.exists(r,
+          r.contains('*') ? c.image.matches('^' + r.replace('.', '\\.').replace('*', '[^/]+')) : c.image.startsWith(r)))
+      message: "Images must come from an approved registry."

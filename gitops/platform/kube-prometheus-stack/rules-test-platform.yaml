@@ -1,0 +1,303 @@
+# promtool unit tests for the Platform alerts (values.yaml additionalPrometheusRulesMap["platform-ops"]; drafted in
+# sample-users modules/ops/alerts/rules-test.yaml, same cases minus the two rules without a source metric).
+# Run by scripts/validate.sh:  promtool test rules (rules are extracted to $WORK/platform-rules.yaml).
+# Test time starts at 1970-01-01T00:00Z, a Thursday.
+rule_files:
+  - platform-rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: module health fails after 5 minutes without a ready copy; a module scaled to 0 is not down
+    interval: 1m
+    input_series:
+      - series: kube_deployment_spec_replicas{namespace="sample-agents",deployment="orchestrator"}
+        values: "2x20"
+      - series: kube_deployment_status_replicas_available{namespace="sample-agents",deployment="orchestrator"}
+        values: "2x3 0x16"
+      - series: kube_deployment_spec_replicas{namespace="sample-curator",deployment="sample-curator"}
+        values: "0x20"
+      - series: kube_deployment_status_replicas_available{namespace="sample-curator",deployment="sample-curator"}
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PlatformModuleHealthFailing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PlatformModuleHealthFailing
+        exp_alerts:
+          - exp_labels: { severity: P2, team: crms-platform, namespace: sample-agents, deployment: orchestrator }
+            exp_annotations:
+              summary: "orchestrator in sample-agents has had no working copy for 5 minutes — that part of Platform is down."
+              description: "No copy of sample-agents/orchestrator passes its health check; Platform shows the module as unavailable."
+              # RECONSTRUCTED: the end of the next line (after "kubectl -n sample-agents g") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › the module's runbook (example.internal/ops/runbooks). kubectl -n sample-agents get pods."
+
+  - name: orchestrator failed runs above 10 % fire; person-caused errors do not count
+    interval: 1m
+    input_series:
+      - series: platform_orchestrator_turns_total{kind="turn",outcome="done"}
+        values: "0+10x40"
+      - series: platform_orchestrator_turns_total{kind="turn",outcome="upstream_error"}
+        values: "0+3x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PlatformOrchestratorFailedRuns
+        exp_alerts:
+          - exp_labels: { severity: P2, team: crms-platform, namespace: sample-agents }
+            exp_annotations:
+              summary: "More than 1 in 10 Platform assistant runs fail."
+              description: "23.08% of assistant turns in the last 15 minutes ended in an error."
+              # RECONSTRUCTED: the end of the next line (after "model gateway first,") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › orchestrator (example.internal/ops/runbooks/orchestrator): model gateway first, then the orchestrator logs."
+
+  - name: person-caused outcomes are not failed runs
+    interval: 1m
+    input_series:
+      - series: platform_orchestrator_turns_total{kind="turn",outcome="done"}
+        values: "0+10x40"
+      - series: platform_orchestrator_turns_total{kind="resume",outcome="confirmation_mismatch"}
+        values: "0+3x40"
+      - series: platform_orchestrator_turns_total{kind="turn",outcome="aborted"}
+        values: "0+3x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PlatformOrchestratorFailedRuns
+        exp_alerts: []
+
+  - name: HPA at max for 10 minutes fires for the tenant; a fixed-size HPA (min = max) does not
+    interval: 1m
+    input_series:
+      - series: kube_horizontalpodautoscaler_status_current_replicas{namespace="wells-api",horizontalpodautoscaler="web"}
+        values: "2x2 4x30"
+      - series: kube_horizontalpodautoscaler_spec_max_replicas{namespace="wells-api",horizontalpodautoscaler="web"}
+        values: "4x32"
+      - series: kube_horizontalpodautoscaler_spec_min_replicas{namespace="wells-api",horizontalpodautoscaler="web"}
+        values: "2x32"
+      - series: kube_horizontalpodautoscaler_status_current_replicas{namespace="sample-curator",horizontalpodautoscaler="sample-curator"}
+        values: "2x32"
+      - series: kube_horizontalpodautoscaler_spec_max_replicas{namespace="sample-curator",horizontalpodautoscaler="sample-curator"}
+        values: "2x32"
+      - series: kube_horizontalpodautoscaler_spec_min_replicas{namespace="sample-curator",horizontalpodautoscaler="sample-curator"}
+        values: "2x32"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PlatformHpaAtMax
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PlatformHpaAtMax
+        exp_alerts:
+          # RECONSTRUCTED: original lines 86-90 (the next five) were not photographed
+          - exp_labels: { severity: P3, team: crms-platform, namespace: wells-api, horizontalpodautoscaler: web }
+            exp_annotations:
+              summary: "web in wells-api has run at its maximum number of copies for 10 minutes."
+              description: "The autoscaler wants more copies than its maximum (4) allows."
+              runbook: "Platform › Ops › Capacity › wells-api: raise maxReplicas and the tenant quota together."
+
+  - name: CPU quota overcommit fires (2 × allocatable), memory within budget does not
+    interval: 1m
+    input_series:
+      - series: kube_resourcequota{namespace="wells-api",resource="requests.cpu",type="hard"}
+        values: "20x10"
+      - series: kube_resourcequota{namespace="wells-api",resource="requests.memory",type="hard"}
+        values: "10x10"
+      - series: kube_node_status_allocatable{node="n1",resource="cpu"}
+        values: "10x10"
+      - series: kube_node_status_allocatable{node="n1",resource="memory"}
+        values: "100x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PlatformQuotaOvercommit
+        exp_alerts:
+          - exp_labels: { severity: P3, team: crms-platform, resource: cpu }
+            exp_annotations:
+              summary: "The tenants' cpu quotas add up to more than the cluster can give — new copies may not start."
+              description: "Sum of hard cpu quotas = 2 × the nodes' allocatable cpu."
+              runbook: "Platform › Ops › Capacity (budget vs quotas); scripts/quota-budget.py in this repo; runbook platform."
+
+  - name: a hosted space with fewer copies than planned for 30 minutes fires (P4); hub tenants are left to module health
+    interval: 1m
+    input_series:
+      - series: crms:container_app:replicas_desired{namespace="wells-api"}
+        values: "2x40"
+      - series: crms:container_app:replicas_available{namespace="wells-api"}
+        values: "1x40"
+      - series: crms:container_app:lb_healthy_min{namespace="wells-api"}
+        values: "1x40"
+      - series: crms:container_app:replicas_desired{namespace="sample-users"}
+        values: "2x40"
+      - series: crms:container_app:replicas_available{namespace="sample-users"}
+        values: "0x40"
+      - series: crms:container_app:replicas_desired{namespace="idle-app"}
+        values: "0x40"
+      - series: crms:container_app:replicas_available{namespace="idle-app"}
+        values: "0x40"
+      - series: crms:container_app:lb_healthy_min{namespace="idle-app"}
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PlatformHostedSpaceUnhealthy
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: PlatformHostedSpaceUnhealthy
+        exp_alerts:
+          - exp_labels: { severity: P4, team: crms-platform, namespace: wells-api }
+            exp_annotations:
+              summary: "Hosted app wells-api has been unhealthy for 30 minutes."
+              description: "Fewer working copies than planned, or no healthy copy behind its address, for 30 minutes."
+              # RECONSTRUCTED: the end of the next line (after "The owner is told by Platform;") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › hosting (example.internal/ops/runbooks/hosting). The owner is told by Platform; help when they ask."
+
+  - name: a hosted space with no healthy load balancer target fires
+    interval: 1m
+    input_series:
+      - series: crms:container_app:replicas_desired{namespace="wells-api"}
+        values: "2x40"
+      - series: crms:container_app:replicas_available{namespace="wells-api"}
+        values: "2x40"
+      - series: crms:container_app:lb_healthy_min{namespace="wells-api"}
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: PlatformHostedSpaceUnhealthy
+        exp_alerts:
+          - exp_labels: { severity: P4, team: crms-platform, namespace: wells-api }
+            exp_annotations:
+              summary: "Hosted app wells-api has been unhealthy for 30 minutes."
+              description: "Fewer working copies than planned, or no healthy copy behind its address, for 30 minutes."
+              # RECONSTRUCTED: the end of the next line (after "The owner is told by Platform;") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › hosting (example.internal/ops/runbooks/hosting). The owner is told by Platform; help when they ask."
+
+  - name: collector rows over their limits fire; under them stay quiet
+    interval: 1m
+    input_series:
+      - series: platform_ops_capacity{cluster="global",metric="github_installs"}
+        values: "81x80"
+      - series: platform_ops_capacity{cluster="global",metric="cert_expiry_days"}
+        values: "29x80"
+      - series: platform_ops_capacity{cluster="crms-eks-poc",metric="alb_certs"}
+        values: "21x80"
+      - series: platform_ops_capacity{cluster="crms-eks-poc",metric="stamp.abc123"}
+        values: "1x80"
+      - series: platform_ops_capacity{cluster="crms-eks-apps",metric="stamp.def456"}
+        values: "1x80"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PlatformGithubAppInstallations
+        exp_alerts:
+          # RECONSTRUCTED: original lines 181-182 (the next two) were not photographed
+          - exp_labels: { severity: P3, team: crms-platform }
+            exp_annotations:
+              summary: "The Platform GitHub App has 81 of its 100 installations — new repos cannot be added at 100."
+              description: "08 §8.2: a second App behind github_apps[] or the org-level App."
+              runbook: "Platform › Ops › GitHub; runbook platform (GitHub capacity)."
+      - eval_time: 8m
+        alertname: PlatformCertificateExpiry
+        exp_alerts:
+          - exp_labels: { severity: P3, team: crms-platform }
+            exp_annotations:
+              summary: "An Platform certificate expires in 29 days."
+              description: "The ops collector's TLS check of the hub's hosts (tls_hosts in deploy/eks/ops-collector/config)."
+              # RECONSTRUCTED: the end of the next line (after "platform.example.interna") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › platform (domains); docs/operations.md 'Certificate for platform.example.internal'."
+      - eval_time: 8m
+        alertname: PlatformAlbCertSlots
+        exp_alerts:
+          - exp_labels: { severity: P3, team: crms-platform, cluster: crms-eks-poc }
+            exp_annotations:
+              summary: "The load balancer on crms-eks-poc holds 21 of 25 certificates — new domains will not fit."
+              description: "ALB listeners take 25 certificates each (08 §8.2)."
+              runbook: "Platform › Ops › Capacity; runbook platform (domains): second listener group or a wildcard certificate."
+      - eval_time: 30m
+        alertname: PlatformClusterStampDrift
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PlatformClusterStampDrift
+        exp_alerts:
+          - exp_labels: { severity: P4, team: crms-platform }
+            exp_annotations:
+              summary: "The clusters run 2 different platform versions."
+              description: "Argo CD's platform app is at different revisions on the clusters for an hour."
+              runbook: "Platform › Ops › Capacity (stamp per cluster); runbook platform (regional); docs/regions.md."
+
+  - name: collector rows within limits stay quiet
+    interval: 1m
+    input_series:
+      - series: platform_ops_capacity{cluster="global",metric="github_installs"}
+        values: "80x80"
+      - series: platform_ops_capacity{cluster="global",metric="cert_expiry_days"}
+        values: "45x80"
+      - series: platform_ops_capacity{cluster="crms-eks-poc",metric="alb_certs"}
+        values: "20x80"
+      - series: platform_ops_capacity{cluster="crms-eks-poc",metric="stamp.abc123"}
+        values: "1x80"
+      - series: platform_ops_capacity{cluster="crms-eks-apps",metric="stamp.abc123"}
+        values: "1x80"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: PlatformGithubAppInstallations
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PlatformCertificateExpiry
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PlatformAlbCertSlots
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PlatformClusterStampDrift
+        exp_alerts: []
+
+  - name: the ops collector's own tenant counts as a hub module; hosted-space rule leaves it alone
+    interval: 1m
+    input_series:
+      - series: kube_deployment_spec_replicas{namespace="hub-ops",deployment="platform-ops-collector"}
+        values: "2x40"
+      - series: kube_deployment_status_replicas_available{namespace="hub-ops",deployment="platform-ops-collector"}
+        values: "0x40"
+      - series: crms:container_app:replicas_desired{namespace="hub-ops"}
+        values: "2x40"
+      - series: crms:container_app:replicas_available{namespace="hub-ops"}
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: PlatformHostedSpaceUnhealthy
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PlatformModuleHealthFailing
+        exp_alerts:
+          - exp_labels: { severity: P2, team: crms-platform, namespace: hub-ops, deployment: platform-ops-collector }
+            exp_annotations:
+              summary: "platform-ops-collector in hub-ops has had no working copy for 5 minutes — that part of Platform is down."
+              description: "No copy of hub-ops/platform-ops-collector passes its health check; Platform shows the module as unavailable."
+              # RECONSTRUCTED: the end of the next line (after "get po") was cut off in the photo
+              runbook: "Platform › Ops › Runbooks › the module's runbook (example.internal/ops/runbooks). kubectl -n hub-ops get pods."
+
+  - name: a collector that stops writing fires after 15 + 5 minutes (both API copies export the same gauge)
+    interval: 1m
+    input_series:
+      # the gauge's value is the newest row's epoch: frozen at 60 s (stopped) vs following the clock (writing)
+      - series: platform_ops_capacity_newest_timestamp_seconds{pod="a"}
+        values: "60x40"
+      - series: platform_ops_capacity_newest_timestamp_seconds{pod="b"}
+        values: "60x40"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: PlatformOpsCollectorStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PlatformOpsCollectorStale
+        exp_alerts:
+          - exp_labels: { severity: P3, team: crms-platform, namespace: hub-ops }
+            exp_annotations:
+              # RECONSTRUCTED: the ends of summary (after "four Platform alerts") and runbook (after "minute-…> (") were cut off
+              summary: "The Platform ops collector has written no capacity row for 24m 0s — Ops › capacity and four Platform alerts are blind."
+              description: "The minute CronJob writes rows every minute; the newest is older than 15 minutes."
+              runbook: "kubectl -n hub-ops get cronjobs,jobs; kubectl -n hub-ops logs job/<newest platform-ops-collector-minute-…> (runbook platform)."
+
+  - name: a collector that writes every minute keeps the stale alert quiet
+    interval: 1m
+    input_series:
+      - series: platform_ops_capacity_newest_timestamp_seconds{pod="a"}
+        values: "0+60x40"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: PlatformOpsCollectorStale
+        exp_alerts: []

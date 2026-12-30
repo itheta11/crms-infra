@@ -1,0 +1,47 @@
+# AWS Load Balancer Controller - implements Gateway API (ALB) for the shared
+# internal gateway. Ingress-NGINX is retired upstream and intentionally NOT used.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: aws-load-balancer-controller
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: aws-load-balancer-controller
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://aws.github.io/eks-charts
+          chart: aws-load-balancer-controller
+          targetRevision: 3.6.2
+          helm:
+            releaseName: aws-load-balancer-controller
+            valueFiles:
+              - $values/gitops/platform/aws-load-balancer-controller/values.yaml
+            valuesObject:
+              clusterName: '{{ .metadata.annotations.aws_cluster_name }}'
+              region: '{{ .metadata.annotations.aws_region }}'
+              vpcId: '{{ .metadata.annotations.aws_vpc_id }}'
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+        namespace: kube-system
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

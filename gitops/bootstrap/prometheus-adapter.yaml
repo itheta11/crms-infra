@@ -1,0 +1,46 @@
+# Custom metrics for HPAs (custom.metrics.k8s.io), read from the platform Prometheus (kube-prometheus-stack).
+# Only the series listed in gitops/platform/prometheus-adapter/values.yaml are exposed (no default rules), and NOT
+# resource metrics (metrics.k8s.io stays with the EKS metrics-server). First user: the Platform orchestrator
+# (tenant sample-agents) scales on platform_orchestrator_runs_in_flight.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: prometheus-adapter
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: prometheus-adapter
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://prometheus-community.github.io/helm-charts
+          chart: prometheus-adapter
+          targetRevision: 5.4.4
+          helm:
+            releaseName: prometheus-adapter
+            valueFiles:
+              - $values/gitops/platform/prometheus-adapter/values.yaml
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+        namespace: monitoring
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

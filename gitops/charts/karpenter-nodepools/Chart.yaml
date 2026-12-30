@@ -1,0 +1,6 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
+apiVersion: v2
+name: karpenter-nodepools
+description: Linux + Windows EC2NodeClasses/NodePools
+type: application
+version: 0.1.0

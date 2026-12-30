@@ -1,0 +1,341 @@
+{{- $s := .Values.signInLayer -}}
+{{- if $s.enabled }}
+{{- $domain := required "parentDomain is required" .Values.parentDomain -}}
+{{- $label := required "signInLayer needs pathHostLabel (the shared host for container apps)" .Values.pathHostLabel -}}
+{{- $host := printf "%s.%s" $label $domain -}}
+{{- $ns := $s.namespace -}}
+{{- $cluster := required "clusterName is required" .Values.clusterName -}}
+# WP-27 - corporate sign-in for every container app on https://{{ $host }}/<app>.
+#   ALB (rule: host {{ $host }}, path /)  ->  oauth2-proxy :4180  (Entra sign-in, owns /oauth2/*)
+#     -> router 127.0.0.1:8080 (nginx, same pod)  ->  http://web.<app>.svc.cluster.local:80/<rest>
+# * One redirect URI for all apps (Entra app registration, U19): https://{{ $host }}/oauth2/callback
+# * The client secret exists ONLY in this namespace (ExternalSecret below), never in a tenant namespace.
+# * Apps receive X-Forwarded-Email / X-Forwarded-User / X-Forwarded-Preferred-Username (set by oauth2-proxy,
+#   incoming copies are dropped) and X-Forwarded-Prefix=/<app>; never tokens, never the sign-in cookie.
+# * Only tenants with access.signIn: shell are reachable: egress below + their ingress (tenant chart) allow only
+#   this pod. Their own routes are refused by the route guard (httproute-guard.yaml).
+# * The ALB health check goes straight to oauth2-proxy /oauth2/ping (no sign-in).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: crms-platform
+    # may attach routes to the shared gateway; NOT a tenant (no crms.io/tenant label)
+    crms.io/gateway-access: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+---
+# AWS Secrets Manager -> this namespace only. Role reads <cluster>/platform/* only.
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: platform
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: crms-platform
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: {{ required "signInLayer.region is required" $s.region }}
+      role: {{ required "signInLayer.secretsRoleArn is required" $s.secretsRoleArn }}
+---
+# The Entra app client secret (same value as argocd-oidc / grafana-oidc; rotation runbook: docs/operations.md).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: sample-signin-signin-entra
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: crms-platform
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: SecretStore, name: platform }
+  target: { name: sample-signin-signin-entra, creationPolicy: Owner }
+  data:
+    - secretKey: client-secret
+      remoteRef:
+        key: {{ printf "%s/%s" $cluster $s.secretKey }}
+        property: client-secret
+---
+# Cookie encryption key: generated in the cluster once (32 characters = AES-256), never stored in Git or AWS.
+# Deleting the Secret signs everybody out and makes ESO create a new key.
+apiVersion: generators.external-secrets.io/v1alpha1
+# RECONSTRUCTED: original lines 68-111 (rest of this generator, its ExternalSecret, the router ConfigMap) were not photographed.
+kind: Password
+metadata:
+  name: sample-signin-signin-cookie
+  namespace: {{ $ns }}
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: sample-signin-signin-cookie
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: crms-platform
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: sample-signin-signin-cookie
+    creationPolicy: Owner
+    template:
+      data:
+        cookie-secret: "{{ "{{ .password }}" }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: sample-signin-signin-cookie
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample-signin-signin-router
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: crms-platform
+data:
+  nginx.conf: |
+    {{- include "signInLayer.routerConf" . | nindent 4 }}
+---
+# end of the reconstructed part
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-signin-signin
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: sample-signin-signin
+spec:
+  replicas: {{ $s.replicas }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app.kubernetes.io/name: sample-signin-signin }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: sample-signin-signin }
+      annotations:
+        checksum/router: {{ include "signInLayer.routerConf" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: sample-signin-signin }
+      containers:
+        # Sign-in: the ONLY way in (the router listens on 127.0.0.1).
+        - name: oauth2-proxy
+          image: {{ $s.oauth2ProxyImage }}
+          args:
+            - --provider=entra-id
+            - --oidc-issuer-url=https://login.microsoftonline.com/{{ $s.entraTenantId }}/v2.0
+            - --client-id={{ $s.clientId }}
+            - --redirect-url=https://{{ $host }}/oauth2/callback
+            - --upstream=http://127.0.0.1:8080/
+            - --email-domain=* # the Entra tenant decides who can sign in (v1: everyone with a corporate sign-in)
+            - --http-address=0.0.0.0:4180
+            - --reverse-proxy=true
+            # X-Forwarded-* only trusted from the ALB subnets (the only callers, see allow-from-gateway)
+            {{- range $c := splitList "," (required "signInLayer.loadBalancerSubnetCidrs is required" $s.loadBalancerSubnetCidrs) }}
+            - --trusted-proxy-ip={{ trim $c }}
+            {{- end }}
+            - --ping-path=/oauth2/ping   # ALB health check; /ping is free for apps
+            - --ready-path=/oauth2/ready
+            - --silence-ping-logging=true
+            # identity headers for the apps; incoming copies are always removed first
+            - --pass-user-headers=true
+            - --skip-auth-strip-headers=true
+            # never pass tokens to apps; browsers only (no bearer/machine callers in v1)
+            - --pass-access-token=false
+            - --pass-authorization-header=false
+            - --set-authorization-header=false
+            - --set-xauthrequest=false
+            - --skip-jwt-bearer-tokens=false
+            - --skip-provider-button=true
+            - --cookie-name={{ $s.cookieName }}
+            - --cookie-secure=true
+            - --cookie-httponly=true
+            - --cookie-samesite=lax
+            - --cookie-expire={{ $s.sessionHours }}h
+            - --cookie-refresh=1h
+          env:
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: sample-signin-signin-entra, key: client-secret } }
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom: { secretKeyRef: { name: sample-signin-signin-cookie, key: cookie-secret } }
+          ports:
+            - { name: http, containerPort: 4180 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          readinessProbe:
+            httpGet: { path: /oauth2/ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /oauth2/ping, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+        # Router: /<app>/<rest> -> web.<app>.svc:80/<rest>. Which apps answer is decided by NetworkPolicy.
+        - name: router
+          image: {{ $s.routerImage }}
+          command: ["nginx", "-c", "/etc/sample-signin/nginx.conf", "-g", "daemon off;"]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          # The router listens on 127.0.0.1 only (nothing but oauth2-proxy in this pod may reach it), so a kubelet
+          # tcpSocket probe on the pod IP can never connect. Probe loopback from inside the container instead.
+          readinessProbe:
+            exec: { command: ["nc", "-z", "127.0.0.1", "8080"] }
+            periodSeconds: 5
+          livenessProbe:
+            exec: { command: ["nc", "-z", "127.0.0.1", "8080"] }
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: router, mountPath: /etc/sample-signin, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # RECONSTRUCTED: from here to the end (original line 223 on) was not photographed.
+        - name: router
+          configMap: { name: sample-signin-signin-router }
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sample-signin-signin
+  namespace: {{ $ns }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: sample-signin-signin }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sample-signin-signin
+  namespace: {{ $ns }}
+spec:
+  selector: { app.kubernetes.io/name: sample-signin-signin }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sample-signin-signin
+  namespace: {{ $ns }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gatewayName }}
+      namespace: {{ .Release.Namespace }}
+      sectionName: https
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: sample-signin-signin
+          port: 80
+---
+apiVersion: gateway.k8s.aws/v1
+kind: TargetGroupConfiguration
+metadata:
+  name: sample-signin-signin
+  namespace: {{ $ns }}
+spec:
+  targetReference:
+    name: sample-signin-signin
+  defaultConfiguration:
+    targetType: ip
+    healthCheckConfig:
+      healthCheckPath: /oauth2/ping
+      healthCheckProtocol: HTTP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: {{ $ns }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-gateway
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: sample-signin-signin }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        {{- range $c := splitList "," $s.loadBalancerSubnetCidrs }}
+        - ipBlock: { cidr: {{ trim $c }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 4180 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: sample-signin-signin }
+  policyTypes: ["Egress"]
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # apps that asked for corporate sign-in
+    - to:
+        - namespaceSelector:
+            matchLabels: { crms.io/sign-in: shell }
+    # Entra ID (https), never other pods/nodes
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range $c := splitList "," (required "signInLayer.nodeSubnetCidrs is required" $s.nodeSubnetCidrs) }}
+              - {{ trim $c }}
+              {{- end }}
+      ports:
+        - { protocol: TCP, port: 443 }
+{{- end }}

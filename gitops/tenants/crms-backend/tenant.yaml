@@ -1,0 +1,38 @@
+# RECONSTRUCTED: original lines 1-19 were not photographed (owners and quota are placeholders).
+tenant: crms-backend
+os: linux
+domain: apps
+
+owners:
+  team: crms
+  email: crms-team@example.internal
+  costCenter: CHANGE-ME
+
+resources:
+  quota:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.memory: 16Gi
+    pods: "30"
+    # end of the reconstructed part
+
+network:
+  allowIngressFromTenants: [crms-frontend]
+  allowEgressToTenants: []
+  allowExternalEgress: false # set to true if the API must call an external service
+  allowDatabaseEgress: false # set to true (and add the database to terraform/data) when a database is provisioned
+
+isolation:
+  dedicatedNodes: false
+
+access:
+  viewerRoleArns: []
+
+aws:
+  managedPolicyArns: [] # no AWS API calls
+
+app:
+  enabled: true
+  repoURL: git@github.com:your-org/crms-backend.git
+  path: deploy/eks
+  targetRevision: main

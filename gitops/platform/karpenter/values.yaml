@@ -1,0 +1,16 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+replicas: 2
+serviceAccount:
+  create: true
+  name: karpenter # EKS Pod Identity association created by Terraform
+settings:
+  featureGates:
+    nodeRepair: true # with the add-on eks-node-monitoring-agent
+serviceMonitor:
+  enabled: true
+nodeSelector:
+  crms.io/node-role: system
+tolerations:
+  - key: CriticalAddonsOnly
+    operator: Exists
+    effect: NoSchedule

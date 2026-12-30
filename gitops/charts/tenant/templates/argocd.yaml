@@ -1,0 +1,74 @@
+{{- $t := include "tenant.name" . -}}
+# Tenant-scoped Argo CD project: the tenant can deploy ONLY into its own
+# namespace, ONLY namespaced resources, and NOT the objects that define its
+# isolation boundary (quota, network policy, RBAC, secret stores, gateways).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ $t }}
+  namespace: argocd
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  description: Tenant {{ $t }} ({{ .Values.owners.team }})
+  sourceRepos:
+    {{- if .Values.app.repoURL }}
+    - {{ .Values.app.repoURL | quote }}
+    {{- end }}
+    {{- range .Values.app.extraSourceRepos }}
+    - {{ . | quote }}
+    {{- end }}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: {{ $t }}
+  clusterResourceWhitelist: []
+  namespaceResourceBlacklist:
+    - { group: "", kind: ResourceQuota }
+    - { group: "", kind: LimitRange }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: rbac.authorization.k8s.io, kind: Role }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }
+    - { group: external-secrets.io, kind: SecretStore }
+    - { group: gateway.networking.k8s.io, kind: Gateway }
+    - { group: gateway.networking.k8s.io, kind: ListenerSet }
+    - { group: gateway.networking.k8s.io, kind: ReferenceGrant }
+    - { group: gateway.k8s.aws, kind: LoadBalancerConfiguration }
+    - { group: networking.k8s.io, kind: Ingress }
+  orphanedResources:
+    warn: true
+{{- if and .Values.app.enabled .Values.app.repoURL }}
+{{- $path := .Values.app.path }}
+{{- $byEnv := .Values.app.pathByEnvironment | default dict }}
+{{- $env := .Values.cluster.environment | default "" }}
+{{- if and $env (hasKey $byEnv $env) }}{{ $path = index $byEnv $env }}{{ end }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $t }}-app
+  namespace: argocd
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    # Server-side diff: no OutOfSync noise from API-server defaults (HTTPRoute group/kind/weight).
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ $t }}
+  source:
+    repoURL: {{ .Values.app.repoURL | quote }}
+    path: {{ required "app.path is required" $path | quote }}
+    targetRevision: {{ .Values.app.targetRevision | quote }}
+  # RECONSTRUCTED: original line 63 to the end was not photographed.
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $t }}
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+{{- end }}

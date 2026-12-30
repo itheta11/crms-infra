@@ -1,0 +1,90 @@
+{{- /*
+WP-25b – cluster guard for container apps (namespaces labelled crms.io/source=container-request by the tenant chart).
+Platform and sample tenants carry no such label and are untouched. Nothing runs there that sample-eks-store did not
+approve: Gate 12 pins the approved digest in gitops/apps/<tenant>/app.yaml and signs it with cosign + KMS.
+*/ -}}
+{{- $g := .Values.containerGuard -}}
+{{- $registry := required "containerGuard.registry is required" $g.registry -}}
+{{- if not (has $g.imageAction (list "Deny" "Audit")) }}{{ fail "containerGuard.imageAction must be Deny or Audit" }}{{ end }}
+{{- if not (has $g.signature.action (list "Deny" "Audit")) }}{{ fail "containerGuard.signature.action must be Deny or Audit" }}{{ end }}
+---
+# 1. Images: own repo + digest only (tenants/<namespace>@sha256:<64 hex>), for every container kind.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: crms-container-image-pinned
+  annotations:
+    policies.kyverno.io/title: Container apps run only their own approved image
+    policies.kyverno.io/description: >-
+      In a container app's namespace every image must be {{ $registry }}/tenants/<namespace>@sha256:<digest>.
+      No tags, no other repos. sample-eks-store Gate 12 writes exactly this into gitops/apps/<namespace>/app.yaml.
+spec:
+  validationActions: [{{ $g.imageAction }}]
+  autogen:
+    podControllers:
+      controllers: ["deployments", "statefulsets", "daemonsets", "jobs", "cronjobs", "replicasets"]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/source, operator: In, values: [container-request] }
+        # S8 hosting spaces: crms-hosting-space-guard (hosting-space-guard.yaml) applies the same image rule there,
+        # plus the one exception they need (the platform's pinned sign-in sidecar)
+        - { key: crms.io/hosting-space, operator: NotIn, values: ["true"] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : [])
+    - name: ownRepo
+      expression: "r'^{{ $registry | replace "." "\\\\." }}/tenants/' + object.metadata.namespace + r'@sha256:[0-9a-f]{64}$'"
+  validations:
+    - expression: "variables.images.all(i, i.matches(variables.ownRepo))"
+      messageExpression: >-
+        'Container apps run only their own approved image, pinned by digest: {{ $registry }}/tenants/' +
+        object.metadata.namespace + '@sha256:<digest>. Found: ' + variables.images.filter(i, !i.matches(variables.ownRepo)).join(', ')
+{{- if and $g.signature.kms $g.signature.publicKey }}{{ fail "containerGuard.signature: set kms OR publicKey, not both" }}{{ end }}
+{{- /* RECONSTRUCTED: the end of the next line (after "$g.signat") was cut off in the photo. */}}
+{{- if $g.signature.kms }}{{ if not (regexMatch "^awskms:///arn:aws:kms:[a-z0-9-]+:[0-9]{12}:(alias|key)/[A-Za-z0-9/_-]+$" $g.signature.kms) }}{{ fail "containerGuard.signature.kms must be awskms:///<key or alias ARN>" }}{{ end }}{{ end }}
+{{- if or $g.signature.kms $g.signature.publicKey }}
+---
+# 2. Signature: the digest was signed by sample-eks-store (cosign, KMS key sample-eks-store-approve). Public key from KMS (or PEM).
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: crms-container-image-signed
+  annotations:
+    policies.kyverno.io/title: Container apps run only images signed by sample-eks-store
+# RECONSTRUCTED: from here to the end (original line 62 on) was not photographed. Check against the original before use.
+spec:
+  validationActions: [{{ $g.signature.action }}]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/source, operator: In, values: [container-request] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchImageReferences:
+    - glob: "{{ $registry }}/tenants/*"
+  attestors:
+    - name: store
+      cosign:
+        key:
+          {{- if $g.signature.kms }}
+          kms: {{ $g.signature.kms | quote }}
+          {{- else }}
+          data: |
+            {{- $g.signature.publicKey | nindent 12 }}
+          {{- end }}
+  validations:
+    - expression: "images.containers.map(image, verifyImageSignatures(image, [attestors.store])).all(e, e > 0)"
+      message: "The image is not signed by sample-eks-store."
+{{- end }}

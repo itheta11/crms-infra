@@ -1,0 +1,68 @@
+# Shared internal ALB (Gateway API) for <parent_domain> and *.<parent_domain>,
+# plus the admission guards that stop tenants hijacking each other's routes.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-gateway
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: platform-gateway
+      annotations:
+        # Server-side diff: Kubernetes fills defaults (HTTPRoute backendRefs group/kind/weight);
+        # comparing on the server stops Argo CD showing them as permanent OutOfSync noise (WP-04 step 6).
+        argocd.argoproj.io/compare-options: ServerSideDiff=true
+    spec:
+      project: platform
+      source:
+        repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+        targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+        path: gitops/charts/platform-gateway
+        helm:
+          releaseName: platform-gateway
+          valuesObject:
+            clusterName: '{{ .metadata.annotations.aws_cluster_name }}'
+            environment: '{{ .metadata.annotations.environment }}'
+            parentDomain: '{{ .metadata.annotations.parent_domain }}'
+            platformDomain: '{{ .metadata.annotations.platform_domain }}'
+            certificateArns: '{{ .metadata.annotations.acm_certificate_arns }}'
+            loadBalancerSubnetIds: '{{ .metadata.annotations.load_balancer_subnet_ids }}'
+            sourceRanges: '{{ .metadata.annotations.corporate_cidrs }}'
+            # example.internal itself = Upstream Users hub (exclusive; other apps use <app>.example.internal).
+            # Per cluster: annotation apex_owner (gitops/clusters/<cluster>/values.yaml); none = path based /<tenant>.
+            apexOwner: '{{ $o := index .metadata.annotations "apex_owner" | default "sample-users" }}{{ if ne $o "none" }}{{ $o }}{{ end }}'
+            # sample-signin.example.internal = shared host for path-based apps ("Run a container", WP-16 / U16, user 2026-11-12):
+            # each app only under /<tenant>; nobody owns / (SAN already on the platform cert). Per cluster: path_host_label.
+            pathHostLabel: '{{ $l := index .metadata.annotations "path_host_label" | default "sample-signin" }}{{ if ne $l "none" }}{{ $l }}{{ end }}'
+            # WP-27 corporate sign-in on sample-signin (enabled = chart value signInLayer.enabled, on; needs U19)
+            signInLayer:
+              region: '{{ .metadata.annotations.aws_region }}'
+              secretsRoleArn: '{{ .metadata.annotations.platform_secrets_role_arn }}'
+              loadBalancerSubnetCidrs: '{{ .metadata.annotations.load_balancer_subnet_cidrs }}'
+              nodeSubnetCidrs: '{{ .metadata.annotations.node_subnet_cidrs }}'
+      destination:
+        server: "{{ .server }}"
+        namespace: platform-gateway
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+          - SkipDryRunOnMissingResource=true
+        managedNamespaceMetadata:
+          labels:
+            crms.io/gateway-access: "true"
+            pod-security.kubernetes.io/enforce: restricted
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

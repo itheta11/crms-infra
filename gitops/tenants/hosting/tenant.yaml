@@ -1,0 +1,16 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
+# Written from docs/operations.md (Hosting spaces): runs the Hosting controller, not deployed yet (app.enabled: false).
+tenant: hosting
+os: linux
+domain: apps
+
+owners:
+  team: crms-platform
+  email: crms-platform@example.internal
+  costCenter: CHANGE-ME
+
+app:
+  enabled: false
+  repoURL: git@github.com:your-org/sample-users.git
+  path: deploy/eks/hosting-controller
+  targetRevision: main

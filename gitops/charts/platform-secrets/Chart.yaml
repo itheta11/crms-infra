@@ -1,0 +1,6 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+apiVersion: v2
+name: platform-secrets
+description: SecretStores "platform" and the ExternalSecrets of the platform tools
+type: application
+version: 0.1.0

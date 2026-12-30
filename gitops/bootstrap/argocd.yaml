@@ -1,0 +1,45 @@
+# Argo CD manages itself after the Terraform bootstrap.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: argocd
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://argoproj.github.io/argo-helm
+          chart: argo-cd
+          targetRevision: 10.11.6
+          helm:
+            releaseName: argocd
+            valueFiles:
+              - $values/gitops/platform/argocd/values.yaml
+            valuesObject:
+              global:
+                domain: 'argocd.{{ .metadata.annotations.platform_domain }}'
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+        namespace: argocd
+      syncPolicy:
+        automated: { prune: false, selfHeal: true } # never let Argo CD prune itself
+        syncOptions:
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

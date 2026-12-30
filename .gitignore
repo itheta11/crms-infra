@@ -1,0 +1,10 @@
+# NOT PHOTOGRAPHED: this file is in the explorer tree but its content was never opened in the photos.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+*.key
+*.csr
+__pycache__/
+.DS_Store

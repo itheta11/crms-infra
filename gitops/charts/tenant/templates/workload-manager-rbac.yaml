@@ -1,0 +1,34 @@
+{{- if .Values.workloads.canManagePods }}
+{{- $t := include "tenant.name" . -}}
+# OPT-IN. Lets the tenant's `workload` ServiceAccount create/delete Pods, Services, PVCs and Secrets IN ITS OWN
+# NAMESPACE ONLY (no cluster scope, no other namespaces, no exec/port-forward, no RBAC, no nodes). Meant for a
+# tenant that launches per-user workloads (e.g. cloud workspaces). Pod Security "restricted" still applies to
+# everything it creates, and the tenant's NetworkPolicies still bound what those pods can reach.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: workload-manager
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "persistentvolumeclaims", "secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: workload-manager
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: workload
+    namespace: {{ $t }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: workload-manager
+{{- end }}

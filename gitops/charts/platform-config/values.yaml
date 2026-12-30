@@ -1,0 +1,42 @@
+clusterName: ""
+
+# Registries tenants may pull from (audit only for now -> Enforce once the
+# ECR pull-through cache is in place, see docs/operations.md)
+allowedRegistries:
+  - "*.dkr.ecr.*.amazonaws.com/"
+  - "public.ecr.aws/"
+  - "mcr.microsoft.com/"
+  - "registry.k8s.io/"
+  - "ghcr.io/"
+  - "quay.io/"
+  - "docker.io/"
+
+# Best-practice policies: Audit (report only) or Deny
+bestPracticesAction: Audit
+
+# WP-25b container guard: namespaces labelled crms.io/source=container-request (tenant chart `source`).
+#   * image rule: every container image is <registry>/tenants/<own namespace>@sha256:<64 hex> (digest, own repo only)
+#   * signature rule: the digest is signed by sample-eks-store (cosign, KMS key sample-eks-store-approve). Kyverno reads
+#     the PUBLIC half straight from KMS (`kms`, Kyverno Pod Identity may only GetPublicKey/DescribeKey on that alias),
+#     so no key material is kept in git and a rotated key is picked up. `publicKey` (PEM) is the offline alternative,
+#     used by the local proof (scripts/tests/kyverno-container-guard). Set exactly one; both empty = rule not rendered.
+#     No transparency log. Roll-out: Audit first (failurePolicy Ignore), Deny after one green app.
+containerGuard:
+  registry: 000000000000.dkr.ecr.us-east-1.amazonaws.com
+  imageAction: Deny
+  signature:
+    action: Audit
+    kms: "awskms:///arn:aws:kms:us-east-1:000000000000:alias/sample-eks-store-approve"
+    publicKey: ""
+
+# S8 hosting spaces (namespaces labelled crms.io/hosting-space=true by the tenant chart, `hosting: true`; written by the
+# Platform Hosting controller). templates/hosting-space-guard.yaml, Kyverno ValidatingPolicy crms-hosting-space-guard:
+#   * images: only <registry>/tenants/<namespace>@sha256:<digest> (as the container guard) + the pinned sign-in sidecar
+#   * the sign-in sidecar (oauth2-proxy, native sidecar `sso-proxy`) is required unless the namespace label
+#     crms.io/sso-mode is none, and must have exactly the shape in docs/tenant-onboarding.md §2b: this image, --config
+# RECONSTRUCTED: original line 37 to the end was not photographed.
+hostingSpaceGuard:
+  action: Deny
+  # PLACEHOLDER digest (all zeros): the real image was not visible. Must equal `ssoProxy.image` in the tenant chart.
+  ssoProxyImage: "quay.io/oauth2-proxy/oauth2-proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ssoProxyPort: 4180

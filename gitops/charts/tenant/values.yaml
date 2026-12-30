@@ -1,0 +1,114 @@
+# Defaults of gitops/tenants/<tenant>/tenant.yaml.
+# RECONSTRUCTED: original lines 1-34 were not photographed (only "resources:" and "quota:" were visible).
+tenant: ""
+os: linux          # linux | windows
+hostLabel: ""      # default = tenant name
+domain: apps       # apps | platform
+source: ""         # container-request = created by the "Run a container" portal
+
+owners:
+  team: ""
+  email: ""
+  costCenter: ""
+
+access:
+  signIn: none     # shell = only through the platform's corporate sign-in (WP-27)
+
+app:
+  enabled: false
+  repoURL: ""
+  path: ""
+  pathByEnvironment: {}
+  targetRevision: main
+  extraSourceRepos: []
+
+resources:
+  quota:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.memory: 16Gi
+    pods: "30"
+    persistentvolumeclaims: "5"
+    requests.storage: 50Gi
+    services.loadbalancers: "0"
+    # end of the reconstructed part
+    services.nodeports: "0"
+  limitRange:
+    defaultRequest: { cpu: 100m, memory: 128Mi }
+    default: { memory: 512Mi }
+    max: { cpu: "4", memory: 16Gi }
+
+network:
+  # East-west access BETWEEN tenants is denied by default. Both sides must
+  # agree: the callee lists the caller in allowIngressFromTenants and the
+  # caller lists the callee in allowEgressToTenants. (Linux pods only -
+  # Windows isolation is enforced by node security groups.)
+  allowIngressFromTenants: []
+  allowEgressToTenants: []
+  # Egress outside the cluster (AWS APIs, corporate services, internet via
+  # corporate proxy) is allowed by default; set false to lock it down.
+  # PostgreSQL (TCP 5432) to the shared databases (cluster.databaseCidrs) is always
+  # carved out of external egress; see allowDatabaseEgress.
+  allowExternalEgress: true
+  # true -> may open TCP 5432 to the shared Aurora (sample-catalogue-audit). Each tenant still needs its
+  # own DB user (Secrets Manager <cluster>/<tenant>/postgres); this is the network half of the control.
+  allowDatabaseEgress: false
+
+workloads:
+  # true -> the tenant's `workload` ServiceAccount may create/delete Pods, Services, PVCs and Secrets in its own
+  # namespace (per-user workloads such as cloud workspaces). Off by default. See templates/workload-manager-rbac.yaml.
+  canManagePods: false
+
+isolation:
+  # true -> tenant gets its own Karpenter NodePool (taint crms.io/tenant=<name>)
+  # Windows + dedicatedNodes also gets its own node security group (Terraform).
+  dedicatedNodes: false
+  # dedicatedNodes only: the tenant's own platform pods (pod label app.kubernetes.io/name) that stay on the shared
+  # nodes, e.g. a controller that creates the user pods. Namespace label shared-node.crms.io/<name>=true; Kyverno
+  # crms-dedicated-nodes skips them, so the dedicated pool runs user pods only and is empty when nobody uses it.
+  # RECONSTRUCTED: original line 69 to the end was not photographed.
+  sharedNodePods: []
+  nodePool:
+    windowsAmiAlias: windows2022@latest
+    capacityTypes: ["on-demand"]
+    instanceCategories: ["m", "c", "r"]
+    instanceSizes: ["large", "xlarge", "2xlarge"]
+    limits:
+      cpu: "32"
+      memory: 128Gi
+
+# WP-27; must equal signInLayer.enabled/namespace in gitops/charts/platform-gateway/values.yaml
+signInLayer:
+  enabled: true
+  namespace: sample-signin-signin
+
+# S8 hosting spaces (docs/tenant-onboarding.md section 2b)
+hosting: false
+customHost: ""
+sso:
+  mode: ""         # hosting only: shared (default) | app | none
+  allowedGroups: []
+hostingController:
+  namespace: hosting
+  serviceAccount: workload
+  clusterRole: platform-hosting-space
+ssoProxy:
+  # PLACEHOLDER digest: must equal hostingSpaceGuard.ssoProxyImage in gitops/charts/platform-config/values.yaml
+  image: "quay.io/oauth2-proxy/oauth2-proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  port: 4180
+  entraTenantId: db1e96a8-a3da-442a-930b-235cac24cd5c
+  sharedClientId: b2f808fc-227f-444f-9fd8-dc76d5e573df
+
+# set by gitops/bootstrap/tenants.yaml
+cluster:
+  name: ""
+  region: ""
+  parentDomain: ""
+  tenantRoleArnPrefix: ""
+  environment: ""
+  loadBalancerSubnetCidrs: ""
+  databaseCidrs: ""
+  nodeSubnetIds: ""
+  nodeSubnetCidrs: ""
+  karpenterNodeRoleLinux: ""
+  karpenterNodeRoleWindows: ""

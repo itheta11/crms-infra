@@ -1,0 +1,99 @@
+# Kyverno policy engine + the platform configuration chart (StorageClasses,
+# PriorityClasses, ValidatingAdmissionPolicies and Kyverno policies).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: kyverno
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: kyverno
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://kyverno.github.io/kyverno
+          chart: kyverno
+          targetRevision: 3.9.2
+          helm:
+            releaseName: kyverno
+            valueFiles:
+              - $values/gitops/platform/kyverno/values.yaml
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+        namespace: kyverno
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-config
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  # Per cluster (gitops/clusters/<cluster>/values.yaml, docs/regions.md): a regional cluster's container apps come from
+  # its own ECR (annotation container_guard_registry). Absent = nothing patched: the chart's registry (crms-eks-poc).
+  # (`index`, not sprig hasKey: the annotations are a map[string]string, which hasKey does not take.)
+  templatePatch: |
+    {{- if index .metadata.annotations "container_guard_registry" }}
+    spec:
+      source:
+        helm:
+          # a helm parameter (a plain list) rather than a key inside valuesObject (raw JSON in the Application type)
+          parameters:
+            - name: containerGuard.registry
+              value: {{ index .metadata.annotations "container_guard_registry" | quote }}
+              forceString: true
+    {{- else }}
+    {}
+    {{- end }}
+  template:
+    metadata:
+      name: platform-config
+    spec:
+      project: platform
+      source:
+        repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+        targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+        path: gitops/charts/platform-config
+        helm:
+          releaseName: platform-config
+          valuesObject:
+            clusterName: '{{ .metadata.annotations.aws_cluster_name }}'
+      destination:
+        server: "{{ .server }}"
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - ServerSideApply=true
+          - SkipDryRunOnMissingResource=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

@@ -1,0 +1,209 @@
+# promtool unit tests for the CRMS platform alerts (values.yaml additionalPrometheusRulesMap).
+# Run by scripts/validate.sh:  promtool test rules (rules are extracted to $WORK/crms-rules.yaml).
+# RECONSTRUCTED: long lines were cut off at the right edge of the photos. The label dimension_AvailabilityZone="" (and
+# what follows it) on the aws_applicationelb_* series, job="aws-load-balancer-controller" on aws_target_group_info, the
+# image_id digest, and the end of the "3% of requests" description are filled in.
+rule_files:
+  - crms-rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: Foundry key rejected fires on a single 401/403, stays quiet otherwise
+    interval: 1m
+    input_series:
+      - series: aws_crms_modelgateway_foundry_auth_rejected_sum{name="sample-gateway"}
+        values: "0x10 1 0x15"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CrmsFoundryKeyRejected
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CrmsFoundryKeyRejected
+        exp_alerts:
+          - exp_labels: { severity: critical, team: crms-platform, name: sample-gateway }
+            exp_annotations:
+              summary: "AI Foundry rejected the model gateway's key — AI help in the portals and pi stops working."
+              description: "Azure AI Foundry (swccrmspocdevaif) answered 401/403 to the model gateway in the last 10 minutes."
+              runbook: "Run crms-app-catalogue/deploy/eks/rotate-foundry-key.sh (see plan/README.md U14)."
+      - eval_time: 25m
+        alertname: CrmsFoundryKeyRejected
+        exp_alerts: []
+
+  - name: ALB 5xx above 2% (with enough traffic) fires after 10 minutes
+    interval: 1m
+    input_series:
+      - series: aws_applicationelb_request_count_sum{dimension_LoadBalancer="app/shared/1",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "1000x20"
+      - series: aws_applicationelb_httpcode_elb_5_xx_count_sum{dimension_LoadBalancer="app/shared/1",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "10x20"
+      - series: aws_applicationelb_httpcode_target_5_xx_count_sum{dimension_LoadBalancer="app/shared/1",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "20x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CrmsAlb5xxHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: CrmsAlb5xxHigh
+        exp_alerts:
+          - exp_labels: { severity: critical, team: crms-platform, dimension_LoadBalancer: app/shared/1 }
+            exp_annotations:
+              summary: "More than 2% of web requests are failing on the shared load balancer."
+              description: "3% of requests to *.platform.example.internal / example.internal returned a server error (5xx) for 10 minutes."
+              runbook: "Check CrmsTargetGroupUnhealthy and CrmsPodCrashLooping first; then the ALB access logs."
+
+  - name: ALB 5xx at 1% does not fire
+    interval: 1m
+    input_series:
+      - series: aws_applicationelb_request_count_sum{dimension_LoadBalancer="lb",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "1000x20"
+      - series: aws_applicationelb_httpcode_elb_5_xx_count_sum{dimension_LoadBalancer="lb",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "5x20"
+      - series: aws_applicationelb_httpcode_target_5_xx_count_sum{dimension_LoadBalancer="lb",dimension_TargetGroup="",dimension_AvailabilityZone=""}
+        values: "5x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CrmsAlb5xxHigh
+        exp_alerts: []
+
+  - name: Aurora unavailable only when the exporter itself is up
+    interval: 1m
+    input_series:
+      - series: up{job="cloudwatch-exporter"}
+        values: "1x40"
+      - series: aws_rds_serverless_database_capacity_average{dimension_DBClusterIdentifier="sample-store"}
+        values: "2x5 _x35"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CrmsAuroraUnavailable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: CrmsAuroraUnavailable
+        exp_alerts:
+          - exp_labels: { severity: critical, team: crms-platform }
+            exp_annotations:
+              summary: "The App Store database (Aurora) is not reporting — it may be down."
+              description: "No Aurora capacity data for 15 minutes while the CloudWatch exporter itself is fine."
+              runbook: "AWS console → RDS → the Aurora cluster: status and events."
+
+  - name: Exporter down is reported
+    interval: 1m
+    input_series:
+      - series: up{job="cloudwatch-exporter"}
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CrmsCloudWatchExporterDown
+        exp_alerts:
+          - exp_labels: { severity: warning, team: crms-platform }
+            exp_annotations:
+              summary: "AWS health checks are blind: the CloudWatch exporter is not reporting."
+              description: "Alerts for the load balancer, database, certificate and model gateway cannot fire while this is down."
+              runbook: "kubectl -n monitoring logs deploy/cloudwatch-exporter (IAM: Pod Identity monitoring/cloudwatch-exporter)."
+
+  - name: Status page - healthy app is green, an app with no running copy turns red after 5 minutes
+    interval: 1m
+    input_series:
+      - series: kube_deployment_spec_replicas{namespace="sample-store",deployment="sample-store",job="kube-state-metrics"}
+        values: "2x20"
+      - series: kube_deployment_status_replicas_available{namespace="sample-store",deployment="sample-store",job="kube-state-metrics"}
+        values: "2x5 0x15"
+      - series: kube_deployment_status_replicas_unavailable{namespace="sample-store",deployment="sample-store",job="kube-state-metrics"}
+        values: "0x5 2x15"
+      - series: kube_deployment_spec_replicas{namespace="kube-system",deployment="coredns",job="kube-state-metrics"}
+        values: "0x20"
+      - series: kube_deployment_status_replicas_available{namespace="kube-system",deployment="coredns",job="kube-state-metrics"}
+        values: "0x20"
+    promql_expr_test:
+      - expr: crms:service_status
+        eval_time: 4m
+        exp_samples:
+          - labels: 'crms:service_status{namespace="sample-store"}'
+            value: 0
+      - expr: crms:service_signal{signal="not_running"}
+        eval_time: 8m
+        exp_samples:
+          - labels: 'crms:service_signal{namespace="sample-store",signal="not_running"}'
+            value: 0
+      - expr: crms:service_status
+        eval_time: 12m
+        exp_samples:
+          - labels: 'crms:service_status{namespace="sample-store"}'
+            value: 2
+
+  - name: Status page - unhealthy load-balancer targets map to the app (amber), errors above 2% too
+    interval: 1m
+    input_series:
+      - series: aws_target_group_info{target_group="targetgroup/k8s-sample-curator-x/1",exported_namespace="sample-curator",job="aws-load-balancer-controller"}
+        values: "1x30"
+      - series: aws_applicationelb_un_healthy_host_count_maximum{dimension_TargetGroup="targetgroup/k8s-sample-curator-x/1",dimension_AvailabilityZone=""}
+        values: "0x5 1x25"
+      - series: aws_applicationelb_healthy_host_count_minimum{dimension_TargetGroup="targetgroup/k8s-sample-curator-x/1",dimension_AvailabilityZone=""}
+        values: "2x30"
+      - series: aws_applicationelb_request_count_sum{dimension_TargetGroup="targetgroup/k8s-sample-curator-x/1",dimension_AvailabilityZone=""}
+        values: "100x30"
+      - series: aws_applicationelb_httpcode_target_5_xx_count_sum{dimension_TargetGroup="targetgroup/k8s-sample-curator-x/1",dimension_AvailabilityZone=""}
+        values: "1x20 5x10"
+    promql_expr_test:
+      - expr: crms:service_signal{signal=~"some_copies_unhealthy|errors|unreachable"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'crms:service_signal{namespace="sample-curator",signal="some_copies_unhealthy"}'
+            value: 0
+          - labels: 'crms:service_signal{namespace="sample-curator",signal="errors"}'
+            value: 0
+          - labels: 'crms:service_signal{namespace="sample-curator",signal="unreachable"}'
+            value: 0
+      - expr: crms:service_status
+        eval_time: 25m
+        exp_samples:
+          - labels: 'crms:service_status{namespace="sample-curator"}'
+            value: 1
+      - expr: crms:service_signal{signal=~"some_copies_unhealthy|errors"}
+        eval_time: 25m
+        exp_samples:
+          - labels: 'crms:service_signal{namespace="sample-curator",signal="some_copies_unhealthy"}'
+            value: 1
+          - labels: 'crms:service_signal{namespace="sample-curator",signal="errors"}'
+            value: 1
+
+  - name: Status page - Foundry key rejected turns the AI assistant red
+    interval: 1m
+    input_series:
+      - series: aws_crms_modelgateway_foundry_auth_rejected_sum{name="sample-gateway",namespace="monitoring"}
+        values: "0x5 1x10"
+    promql_expr_test:
+      - expr: crms:service_status
+        eval_time: 3m
+        exp_samples: []
+      - expr: crms:service_status{namespace="sample-gateway"}
+        eval_time: 8m
+        exp_samples:
+          - labels: 'crms:service_status{namespace="sample-gateway"}'
+            value: 2
+
+  - name: Container apps (WP-25b) - copies, restarts, running digest and load balancer per namespace
+    interval: 1m
+    input_series:
+      - series: kube_deployment_spec_replicas{namespace="well-viewer",deployment="web"}
+        values: "2x30"
+      - series: kube_deployment_status_replicas_available{namespace="well-viewer",deployment="web"}
+        values: "0x5 2x25"
+      - series: kube_deployment_status_replicas_updated{namespace="well-viewer",deployment="web"}
+        values: "2x30"
+      - series: kube_deployment_spec_replicas{namespace="sample-store",deployment="sample-store"}
+        values: "2x30"
+      - series: kube_pod_container_status_restarts_total{namespace="well-viewer",pod="web-a",container="web"}
+        values: "0x10 1 2 3 3x17"
+      - series: kube_pod_container_info{namespace="well-viewer",pod="web-a",container="web",image_id="000000000000.dkr.ecr.us-east-1.amazonaws.com/tenants/well-viewer@sha256:abc"}
+        values: "1x30"
+    # RECONSTRUCTED: original line 195 to the end was not photographed (more input series and the expected samples).
+    promql_expr_test:
+      - expr: crms:container_app:replicas_desired
+        eval_time: 10m
+        exp_samples:
+          - labels: 'crms:container_app:replicas_desired{namespace="well-viewer"}'
+            value: 2
+      - expr: crms:container_app:replicas_available
+        eval_time: 4m
+        exp_samples:
+          - labels: 'crms:container_app:replicas_available{namespace="well-viewer"}'
+            value: 0

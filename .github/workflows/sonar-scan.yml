@@ -1,0 +1,21 @@
+# SonarQube scan (org reusable workflow). Moved out of the template ci.yml unchanged: manual, as before.
+# Same shape as crms-vibehub's sonar-scan.yml.
+name: sonar-scan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  SonarQube-Scan:
+    # The called workflow's `scan` job asks for packages: write; a called job may not ask for more
+    # than its caller grants, so grant it here (this job only; the workflow default stays read-only).
+    permissions:
+      contents: read
+      packages: write
+    uses: your-org/github-cicd-workflows/.github/workflows/sonarqube-scan.yaml@main
+    secrets:
+      sonar_token: ${{ secrets.SONAR_TOKEN }}
+      sonar_host_url: ${{ secrets.SONAR_HOST_URL }}

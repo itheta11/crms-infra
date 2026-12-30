@@ -1,0 +1,285 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed. The alert and recording rules
+# are written so that the two photographed test files (rules-test.yaml, rules-test-platform.yaml) pass; alert names, texts
+# and severities come from those tests. The rest follows docs/operations.md (Observability, SSO).
+windowsMonitoring:
+  enabled: true
+
+prometheus:
+  prometheusSpec:
+    # tenants bring their own ServiceMonitors / rules
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 15d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources: { requests: { storage: 50Gi } }
+
+alertmanager:
+  alertmanagerSpec:
+    # ExternalSecret monitoring/alertmanager-teams (gitops/charts/platform-secrets)
+    secrets: [alertmanager-teams]
+  config:
+    route:
+      receiver: "null"
+      group_by: [alertname, namespace]
+      routes:
+        - receiver: teams-platform
+          matchers: ['team="crms-platform"']
+    inhibit_rules:
+      - source_matchers: ['severity="critical"']
+        target_matchers: ['severity="warning"']
+        equal: [alertname, namespace]
+    receivers:
+      - name: "null"
+      - name: teams-platform
+        msteamsv2_configs:
+          - webhook_url_file: /etc/alertmanager/secrets/alertmanager-teams/webhook-url
+            send_resolved: true
+            http_config:
+              oauth2:
+                client_id: b2f808fc-227f-444f-9fd8-dc76d5e573df
+                client_secret_file: /etc/alertmanager/secrets/alertmanager-teams/client-secret
+                token_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/token
+                scopes: ["https://service.flow.microsoft.com//.default"]
+
+grafana:
+  envValueFrom:
+    GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET:
+      secretKeyRef: { name: grafana-oidc, key: client-secret }
+  grafana.ini:
+    auth:
+      disable_login_form: true # break-glass: false
+    auth.generic_oauth:
+      enabled: true
+      name: corporate (Entra ID)
+      client_id: b2f808fc-227f-444f-9fd8-dc76d5e573df
+      scopes: openid profile email
+      auth_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/authorize
+      token_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/token
+      # everyone who can sign in may look; admins = e-mail allow-list (same person as Argo CD policy.csv)
+      role_attribute_path: "contains(['j.singh3@example.internal', 'J.Singh3@example.internal'], email) && 'Admin' || 'Viewer'"
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: ALL
+
+additionalPrometheusRulesMap:
+  crms-platform:
+    groups:
+      - name: crms-platform.alerts
+        rules:
+          - alert: CrmsFoundryKeyRejected
+            expr: sum by (name) (max_over_time(aws_crms_modelgateway_foundry_auth_rejected_sum[10m])) > 0
+            labels: { severity: critical, team: crms-platform }
+            annotations:
+              summary: "AI Foundry rejected the model gateway's key — AI help in the portals and pi stops working."
+              description: "Azure AI Foundry (swccrmspocdevaif) answered 401/403 to the model gateway in the last 10 minutes."
+              runbook: "Run crms-app-catalogue/deploy/eks/rotate-foundry-key.sh (see plan/README.md U14)."
+          - alert: CrmsAlb5xxHigh
+            expr: |
+              100 * (
+                sum by (dimension_LoadBalancer) (aws_applicationelb_httpcode_elb_5_xx_count_sum{dimension_TargetGroup="",dimension_AvailabilityZone=""})
+                + sum by (dimension_LoadBalancer) (aws_applicationelb_httpcode_target_5_xx_count_sum{dimension_TargetGroup="",dimension_AvailabilityZone=""})
+              ) / sum by (dimension_LoadBalancer) (aws_applicationelb_request_count_sum{dimension_TargetGroup="",dimension_AvailabilityZone=""}) > 2
+              and sum by (dimension_LoadBalancer) (aws_applicationelb_request_count_sum{dimension_TargetGroup="",dimension_AvailabilityZone=""}) > 50
+            for: 10m
+            labels: { severity: critical, team: crms-platform }
+            annotations:
+              summary: "More than 2% of web requests are failing on the shared load balancer."
+              description: "{{ $value | humanize }}% of requests to *.platform.example.internal / example.internal returned a server error (5xx) for 10 minutes."
+              runbook: "Check CrmsTargetGroupUnhealthy and CrmsPodCrashLooping first; then the ALB access logs."
+          - alert: CrmsTargetGroupUnhealthy
+            expr: max by (dimension_TargetGroup) (aws_applicationelb_un_healthy_host_count_maximum{dimension_AvailabilityZone=""}) > 0
+            for: 15m
+            labels: { severity: warning, team: crms-platform }
+            annotations:
+              summary: "Some copies behind {{ $labels.dimension_TargetGroup }} fail the load balancer's health check."
+          - alert: CrmsPodCrashLooping
+            expr: max by (namespace, pod) (max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m])) > 0
+            for: 15m
+            labels: { severity: warning, team: crms-platform }
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.pod }} keeps crashing."
+          - alert: CrmsAuroraUnavailable
+            expr: absent(aws_rds_serverless_database_capacity_average) and on() (max(up{job="cloudwatch-exporter"}) == 1)
+            for: 15m
+            labels: { severity: critical, team: crms-platform }
+            annotations:
+              summary: "The App Store database (Aurora) is not reporting — it may be down."
+              description: "No Aurora capacity data for 15 minutes while the CloudWatch exporter itself is fine."
+              runbook: "AWS console → RDS → the Aurora cluster: status and events."
+          - alert: CrmsCloudWatchExporterDown
+            expr: absent(up{job="cloudwatch-exporter"} == 1)
+            for: 10m
+            labels: { severity: warning, team: crms-platform }
+            annotations:
+              summary: "AWS health checks are blind: the CloudWatch exporter is not reporting."
+              description: "Alerts for the load balancer, database, certificate and model gateway cannot fire while this is down."
+              runbook: "kubectl -n monitoring logs deploy/cloudwatch-exporter (IAM: Pod Identity monitoring/cloudwatch-exporter)."
+          - alert: CrmsEntraSecretExpiresSoon
+            # 2027-10-01T00:00Z; change it with every rotation (docs/operations.md, SSO)
+            expr: vector(1822348800 - time()) < 30 * 86400
+            labels: { severity: warning, team: crms-platform }
+            annotations:
+              summary: "The Entra app secret (Argo CD, Grafana, sign-in) expires on 2027-10-01."
+      # Status page: 0 = green, 1 = amber, 2 = red. A new app = its namespace in these regexes + services.json.
+      - name: crms-platform.status
+        rules:
+          - record: crms:service_signal
+            labels: { signal: not_running }
+            expr: |
+              2 * max by (namespace) (
+                (max_over_time(kube_deployment_status_replicas_available{namespace=~"sample-(store|users|agents|curator)"}[5m]) == bool 0)
+                * on (namespace, deployment) (kube_deployment_spec_replicas{namespace=~"sample-(store|users|agents|curator)"} > bool 0)
+              )
+          - record: crms:service_signal
+            labels: { signal: copies_missing }
+            expr: max by (namespace) (min_over_time(kube_deployment_status_replicas_unavailable{namespace=~"sample-(store|users|agents|curator)"}[10m]) > bool 0)
+          - record: crms:service_signal
+            labels: { signal: some_copies_unhealthy }
+            expr: |
+              max by (namespace) (label_replace(
+                label_replace(min_over_time(aws_applicationelb_un_healthy_host_count_maximum{dimension_AvailabilityZone=""}[10m]) > bool 0, "target_group", "$1", "dimension_TargetGroup", "(.+)")
+                * on (target_group) group_left (exported_namespace) max by (target_group, exported_namespace) (aws_target_group_info{exported_namespace=~"sample-(store|users|agents|curator)"}),
+              "namespace", "$1", "exported_namespace", "(.+)"))
+          - record: crms:service_signal
+            labels: { signal: unreachable }
+            expr: |
+              2 * max by (namespace) (label_replace(
+                label_replace(max_over_time(aws_applicationelb_healthy_host_count_minimum{dimension_AvailabilityZone=""}[5m]) == bool 0, "target_group", "$1", "dimension_TargetGroup", "(.+)")
+                * on (target_group) group_left (exported_namespace) max by (target_group, exported_namespace) (aws_target_group_info{exported_namespace=~"sample-(store|users|agents|curator)"}),
+              "namespace", "$1", "exported_namespace", "(.+)"))
+          - record: crms:service_signal
+            labels: { signal: errors }
+            expr: |
+              max by (namespace) (label_replace(
+                label_replace(
+                  sum by (dimension_TargetGroup) (sum_over_time(aws_applicationelb_httpcode_target_5_xx_count_sum{dimension_TargetGroup!="",dimension_AvailabilityZone=""}[5m]))
+                  / (sum by (dimension_TargetGroup) (sum_over_time(aws_applicationelb_request_count_sum{dimension_TargetGroup!="",dimension_AvailabilityZone=""}[5m])) > 0)
+                  > bool 0.02, "target_group", "$1", "dimension_TargetGroup", "(.+)")
+                * on (target_group) group_left (exported_namespace) max by (target_group, exported_namespace) (aws_target_group_info{exported_namespace=~"sample-(store|users|agents|curator)"}),
+              "namespace", "$1", "exported_namespace", "(.+)"))
+          - record: crms:service_signal
+            labels: { signal: foundry_key_rejected, namespace: sample-gateway }
+            expr: (max(max_over_time(aws_crms_modelgateway_foundry_auth_rejected_sum[10m])) > 0) * 0 + 2
+          - record: crms:service_status
+            expr: max by (namespace) (crms:service_signal)
+      # Container apps (WP-25b): one Deployment "web" per namespace
+      - name: crms-platform.container-apps
+        rules:
+          - record: crms:container_app:replicas_desired
+            expr: max by (namespace) (kube_deployment_spec_replicas{deployment="web"})
+          - record: crms:container_app:replicas_available
+            expr: max by (namespace) (kube_deployment_status_replicas_available{deployment="web"})
+          - record: crms:container_app:lb_healthy_min
+            expr: |
+              min by (namespace) (label_replace(
+                label_replace(aws_applicationelb_healthy_host_count_minimum{dimension_AvailabilityZone=""}, "target_group", "$1", "dimension_TargetGroup", "(.+)")
+                * on (target_group) group_left (exported_namespace) max by (target_group, exported_namespace) (aws_target_group_info),
+              "namespace", "$1", "exported_namespace", "(.+)"))
+
+  # severity = the hub priority P2/P3/P4 (docs/operations.md). Do not rename: the Ops assistant matches on the names.
+  platform-ops:
+    groups:
+      - name: platform-ops.modules
+        rules:
+          - alert: PlatformModuleHealthFailing
+            expr: |
+              max by (namespace, deployment) (kube_deployment_status_replicas_available{namespace=~"sample-users|sample-agents|sample-curator|sample-store|sample-gateway|hosting|hub-ops"}) == 0
+              and max by (namespace, deployment) (kube_deployment_spec_replicas) > 0
+            for: 5m
+            labels: { severity: P2, team: crms-platform }
+            annotations:
+              summary: "{{ $labels.deployment }} in {{ $labels.namespace }} has had no working copy for 5 minutes — that part of Platform is down."
+              description: "No copy of {{ $labels.namespace }}/{{ $labels.deployment }} passes its health check; Platform shows the module as unavailable."
+              runbook: "Platform › Ops › Runbooks › the module's runbook (example.internal/ops/runbooks). kubectl -n {{ $labels.namespace }} get pods."
+          - alert: PlatformOrchestratorFailedRuns
+            expr: |
+              100 * sum(rate(platform_orchestrator_turns_total{outcome!~"done|aborted|confirmation_mismatch"}[15m]))
+              / sum(rate(platform_orchestrator_turns_total[15m])) > 10
+            for: 5m
+            labels: { severity: P2, team: crms-platform, namespace: sample-agents }
+            annotations:
+              summary: "More than 1 in 10 Platform assistant runs fail."
+              description: "{{ $value | humanize }}% of assistant turns in the last 15 minutes ended in an error."
+              runbook: "Platform › Ops › Runbooks › orchestrator (example.internal/ops/runbooks/orchestrator): model gateway first, then the orchestrator logs."
+          - alert: PlatformHostedSpaceUnhealthy
+            expr: |
+              crms:container_app:replicas_available{namespace!~"sample-.*|hosting|hub-ops"} < crms:container_app:replicas_desired
+              or (crms:container_app:lb_healthy_min{namespace!~"sample-.*|hosting|hub-ops"} == 0 and crms:container_app:replicas_desired > 0)
+            for: 30m
+            labels: { severity: P4, team: crms-platform }
+            annotations:
+              summary: "Hosted app {{ $labels.namespace }} has been unhealthy for 30 minutes."
+              description: "Fewer working copies than planned, or no healthy copy behind its address, for 30 minutes."
+              runbook: "Platform › Ops › Runbooks › hosting (example.internal/ops/runbooks/hosting). The owner is told by Platform; help when they ask."
+      - name: platform-ops.capacity
+        rules:
+          - alert: PlatformHpaAtMax
+            expr: |
+              max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas)
+              == max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas)
+              and max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas)
+              > max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_min_replicas)
+            for: 10m
+            labels: { severity: P3, team: crms-platform }
+            annotations:
+              summary: "{{ $labels.horizontalpodautoscaler }} in {{ $labels.namespace }} has run at its maximum number of copies for 10 minutes."
+              description: "The autoscaler wants more copies than its maximum ({{ $value }}) allows."
+              runbook: "Platform › Ops › Capacity › {{ $labels.namespace }}: raise maxReplicas and the tenant quota together."
+          - alert: PlatformQuotaOvercommit
+            expr: |
+              sum by (resource) (label_replace(kube_resourcequota{type="hard",resource=~"requests.(cpu|memory)"}, "resource", "$1", "resource", "requests.(.+)"))
+              / sum by (resource) (kube_node_status_allocatable{resource=~"cpu|memory"}) > 1
+            for: 5m
+            labels: { severity: P3, team: crms-platform }
+            annotations:
+              summary: "The tenants' {{ $labels.resource }} quotas add up to more than the cluster can give — new copies may not start."
+              description: "Sum of hard {{ $labels.resource }} quotas = {{ $value | humanize }} × the nodes' allocatable {{ $labels.resource }}."
+              runbook: "Platform › Ops › Capacity (budget vs quotas); scripts/quota-budget.py in this repo; runbook platform."
+      # Read from the ops collector (tenant hub-ops); silent until it runs
+      - name: platform-ops.collector
+        rules:
+          - alert: PlatformGithubAppInstallations
+            expr: max(platform_ops_capacity{metric="github_installs"}) > 80
+            for: 5m
+            labels: { severity: P3, team: crms-platform }
+            annotations:
+              summary: "The Platform GitHub App has {{ $value }} of its 100 installations — new repos cannot be added at 100."
+              description: "08 §8.2: a second App behind github_apps[] or the org-level App."
+              runbook: "Platform › Ops › GitHub; runbook platform (GitHub capacity)."
+          - alert: PlatformCertificateExpiry
+            expr: min(platform_ops_capacity{metric="cert_expiry_days"}) < 30
+            for: 5m
+            labels: { severity: P3, team: crms-platform }
+            annotations:
+              summary: "An Platform certificate expires in {{ $value }} days."
+              description: "The ops collector's TLS check of the hub's hosts (tls_hosts in deploy/eks/ops-collector/config)."
+              runbook: "Platform › Ops › Runbooks › platform (domains); docs/operations.md 'Certificate for platform.example.internal'."
+          - alert: PlatformAlbCertSlots
+            expr: max by (cluster) (platform_ops_capacity{metric="alb_certs"}) > 20
+            for: 5m
+            labels: { severity: P3, team: crms-platform }
+            annotations:
+              summary: "The load balancer on {{ $labels.cluster }} holds {{ $value }} of 25 certificates — new domains will not fit."
+              description: "ALB listeners take 25 certificates each (08 §8.2)."
+              runbook: "Platform › Ops › Capacity; runbook platform (domains): second listener group or a wildcard certificate."
+          - alert: PlatformClusterStampDrift
+            expr: count(count by (metric) (platform_ops_capacity{metric=~"stamp[.].+"})) > 1
+            for: 1h
+            labels: { severity: P4, team: crms-platform }
+            annotations:
+              summary: "The clusters run {{ $value }} different platform versions."
+              description: "Argo CD's platform app is at different revisions on the clusters for an hour."
+              runbook: "Platform › Ops › Capacity (stamp per cluster); runbook platform (regional); docs/regions.md."
+          - alert: PlatformOpsCollectorStale
+            expr: time() - max(platform_ops_capacity_newest_timestamp_seconds) > 900
+            for: 5m
+            labels: { severity: P3, team: crms-platform, namespace: hub-ops }
+            annotations:
+              summary: "The Platform ops collector has written no capacity row for {{ $value | humanizeDuration }} — Ops › capacity and four Platform alerts are blind."
+              description: "The minute CronJob writes rows every minute; the newest is older than 15 minutes."
+              runbook: "kubectl -n hub-ops get cronjobs,jobs; kubectl -n hub-ops logs job/<newest platform-ops-collector-minute-…> (runbook platform)."

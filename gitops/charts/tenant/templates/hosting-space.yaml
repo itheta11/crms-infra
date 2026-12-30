@@ -1,0 +1,147 @@
+{{- if include "tenant.hosting" . }}
+{{- $t := include "tenant.name" . -}}
+{{- $hc := .Values.hostingController -}}
+# S8 hosting space: the Platform Hosting controller (ServiceAccount {{ $hc.namespace }}/{{ $hc.serviceAccount }}) may read
+# pods, events, logs and Deployments, scale deployments/scale and restart (rollout annotation) - in THIS namespace only.
+# RBAC cannot select namespaces by label, so the ClusterRole {{ $hc.clusterRole }} is never bound cluster-wide: only here.
+# The ClusterRole + the controller's admission policy are platform objects (sample-users
+# deploy/eks/hosting-controller/rbac.yaml); without them this binding grants nothing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform-hosting-controller
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    app.kubernetes.io/name: platform-hosting-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hc.serviceAccount }}
+    namespace: {{ $hc.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $hc.clusterRole }}
+{{- if include "tenant.ssoSidecar" . }}
+{{- $mode := include "tenant.ssoMode" . -}}
+{{- $p := .Values.ssoProxy -}}
+{{- $cluster := required "cluster.name is required" .Values.cluster.name -}}
+{{- $host := include "tenant.spaceHost" . }}
+---
+# Sign-in for https://{{ $host }} (sso.mode {{ $mode }}, 05 §5.5): settings of the oauth2-proxy sidecar that the space's
+# app.yaml runs (container sso-proxy, image {{ $p.image }}, args --config + --upstream only; Kyverno
+# crms-hosting-space-guard refuses any other shape). Everything that decides who gets in lives here, platform-owned.
+# The app receives X-Forwarded-Email / -User / -Preferred-Username / -Groups (incoming copies removed), never tokens.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sso-proxy
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    app.kubernetes.io/name: sso-proxy
+data:
+  oauth2-proxy.cfg: |
+    provider = "entra-id"
+    oidc_issuer_url = "https://login.microsoftonline.com/{{ $p.entraTenantId }}/v2.0"
+    redirect_url = "https://{{ $host }}/oauth2/callback"
+    http_address = "0.0.0.0:{{ $p.port }}"
+    reverse_proxy = true
+    # X-Forwarded-* trusted only from the ALB subnets (the only callers of this port, NetworkPolicy allow-from-gateway)
+    {{- /* RECONSTRUCTED: the end of the next line (after ".Values.cluster.l") was cut off in the photo. */}}
+    trusted_proxy_ips = [{{ range $i, $c := splitList "," (required "cluster.loadBalancerSubnetCidrs is required" .Values.cluster.loadBalancerSubnetCidrs) }}{{ if $i }}, {{ end }}{{ trim $c | quote }}{{ end }}]
+    email_domains = ["*"]
+    {{- with .Values.sso.allowedGroups }}
+    allowed_groups = [{{ range $i, $g := . }}{{ if $i }}, {{ end }}{{ toString $g | quote }}{{ end }}]
+    {{- end }}
+    # identity headers for the app; incoming copies are always removed first
+    pass_user_headers = true
+    skip_auth_strip_headers = true
+    # never pass tokens to the app; browsers only
+    pass_access_token = false
+    pass_authorization_header = false
+    set_authorization_header = false
+    set_xauthrequest = false
+    skip_jwt_bearer_tokens = false
+    skip_provider_button = true
+    # health: the ALB checks /oauth2/ping (no sign-in), the app's own probes stay with kubelet
+    ping_path = "/oauth2/ping"
+    ready_path = "/oauth2/ready"
+    silence_ping_logging = true
+    cookie_name = "_platform_space"
+    # RECONSTRUCTED: original lines 71-98 were not photographed (only spec/target/template/"end" were visible).
+    cookie_secure = true
+    cookie_httponly = true
+    cookie_samesite = "lax"
+    cookie_expire = "8h"
+    cookie_refresh = "1h"
+---
+# client-id + client-secret of the space's Entra registration (mode app), or of the shared app (mode shared).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: sso-proxy-oauth2
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    app.kubernetes.io/name: sso-proxy
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: SecretStore, name: aws-secrets-manager }
+  target:
+    name: sso-proxy-oauth2
+    creationPolicy: Owner
+    {{- if eq $mode "shared" }}
+    template:
+      data:
+        client-id: {{ $p.sharedClientId | quote }}
+        client-secret: '{{ "{{ index . \"client-secret\" }}" }}'
+    {{- end }}
+  # end of the reconstructed part
+  data:
+    {{- if eq $mode "app" }}
+    - secretKey: client-id
+      remoteRef: { key: {{ printf "%s/%s/oauth2" $cluster $t }}, property: client-id }
+    {{- end }}
+    - secretKey: client-secret
+      remoteRef: { key: {{ printf "%s/%s/oauth2" $cluster $t }}, property: client-secret }
+---
+# Cookie encryption key: generated in the cluster once (32 characters = AES-256), never in Git or AWS.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: sso-proxy-cookie
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: sso-proxy-cookie
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    app.kubernetes.io/name: sso-proxy
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: sso-proxy-cookie
+    creationPolicy: Owner
+    template:
+      data:
+        cookie-secret: "{{ "{{ .password }}" }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: sso-proxy-cookie
+{{- end }}
+{{- end }}

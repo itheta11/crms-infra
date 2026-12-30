@@ -1,0 +1,98 @@
+{{- if .Values.isolation.dedicatedNodes }}
+{{- $t := include "tenant.name" . -}}
+{{- $np := .Values.isolation.nodePool -}}
+{{- $win := eq .Values.os "windows" -}}
+{{- if $win }}
+# Windows: own EC2NodeClass so the nodes get the tenant's OWN security group
+# (tag crms.io/node-sg=tenant-<name>, created by Terraform). This is the
+# network isolation boundary for Windows pods.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: tenant-{{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  role: {{ required "cluster.karpenterNodeRoleWindows is required" .Values.cluster.karpenterNodeRoleWindows }}
+  amiSelectorTerms:
+    - alias: {{ $np.windowsAmiAlias }}
+  subnetSelectorTerms:
+    {{- range $id := splitList "," .Values.cluster.nodeSubnetIds }}
+    - id: {{ trim $id }}
+    {{- end }}
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ .Values.cluster.name }}
+        crms.io/node-sg: tenant-{{ $t }}
+  metadataOptions:
+    httpEndpoint: enabled
+    httpProtocolIPv6: disabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+  blockDeviceMappings:
+    - deviceName: /dev/sda1
+      ebs:
+        volumeSize: 150Gi
+        volumeType: gp3
+        # RECONSTRUCTED: original lines 37-64 were not photographed (only the keys spec/template/spec were visible).
+        encrypted: true
+        deleteOnTermination: true
+---
+{{- end }}
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: tenant-{{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  template:
+    metadata:
+      labels:
+        crms.io/tenant-pool: {{ $t }}
+        crms.io/os: {{ .Values.os }}
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: {{ ternary (printf "tenant-%s" $t) "linux" $win }}
+      expireAfter: 720h
+      terminationGracePeriod: 24h
+      # end of the reconstructed part
+      taints:
+        - key: crms.io/tenant
+          value: {{ $t }}
+          effect: NoSchedule
+        {{- if $win }}
+        - key: os
+          value: windows
+          effect: NoSchedule
+        {{- end }}
+      requirements:
+        - key: kubernetes.io/os
+          operator: In
+          values: [{{ .Values.os | quote }}]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: {{ toJson $np.capacityTypes }}
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: {{ toJson $np.instanceCategories }}
+        - key: karpenter.k8s.aws/instance-size
+          operator: In
+          values: {{ toJson $np.instanceSizes }}
+        - key: karpenter.k8s.aws/instance-generation
+          operator: Gt
+          values: ["5"]
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: {{ ternary "30m" "5m" $win }}
+    budgets:
+      - nodes: "1"
+  # RECONSTRUCTED: original line 98 to the end was not photographed.
+  limits:
+    {{- toYaml $np.limits | nindent 4 }}
+{{- end }}

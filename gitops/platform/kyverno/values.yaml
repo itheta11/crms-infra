@@ -1,0 +1,30 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+admissionController:
+  replicas: 3
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule
+backgroundController:
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule
+cleanupController:
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule
+reportsController:
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule

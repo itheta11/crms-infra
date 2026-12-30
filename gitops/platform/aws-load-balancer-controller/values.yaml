@@ -1,0 +1,36 @@
+replicaCount: 2
+
+nodeSelector:
+  crms.io/node-role: system
+tolerations:
+  - key: CriticalAddonsOnly
+    operator: Exists
+    effect: NoSchedule
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+
+podDisruptionBudget:
+  maxUnavailable: 1
+
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller # EKS Pod Identity association created by Terraform
+
+# Pod IPs as targets: required for consistent behaviour across Linux AND
+# Windows pods, and skips the kube-proxy NodePort hop.
+defaultTargetType: ip
+
+# Tenants must not create their own load balancers (enforced by admission
+# policy as well). Only the shared Gateway is allowed to create an ALB.
+createIngressClassResource: false
+
+# AWS@corporate governance writes these tags and an SCP denies anyone else from
+# creating or deleting them (ec2:CreateTags/DeleteTags 403). Tell the controller
+# they are managed externally so it never tries to reconcile them.
+externalManagedTags:
+  - business_pbs_reference
+  - platform_operating_environment
+# NOT PHOTOGRAPHED: anything from original line 36 on.

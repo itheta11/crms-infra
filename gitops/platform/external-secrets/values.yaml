@@ -1,0 +1,29 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+replicaCount: 2
+leaderElect: true
+installCRDs: true
+serviceAccount:
+  create: true
+  name: external-secrets # EKS Pod Identity association created by Terraform; it may only assume the tenant roles
+serviceMonitor:
+  enabled: true
+nodeSelector:
+  crms.io/node-role: system
+tolerations:
+  - key: CriticalAddonsOnly
+    operator: Exists
+    effect: NoSchedule
+webhook:
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule
+certController:
+  nodeSelector:
+    crms.io/node-role: system
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+      effect: NoSchedule

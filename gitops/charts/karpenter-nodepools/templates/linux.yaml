@@ -1,0 +1,81 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: linux
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+spec:
+  role: {{ required "linux.nodeRole is required" .Values.linux.nodeRole }}
+  amiSelectorTerms:
+    - alias: {{ .Values.linux.amiAlias }}
+  subnetSelectorTerms:
+    {{- include "np.subnetTerms" . | nindent 4 }}
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ .Values.clusterName }}
+        crms.io/node-sg: linux
+  metadataOptions:
+    {{- include "np.metadataOptions" . | nindent 4 }}
+  blockDeviceMappings:
+    # Bottlerocket: xvda = OS (read-only, dm-verity), xvdb = containerd data
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: {{ .Values.linux.rootVolumeGi }}Gi
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+    - deviceName: /dev/xvdb
+      ebs:
+        volumeSize: {{ .Values.linux.dataVolumeGi }}Gi
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+  tags:
+    Name: {{ .Values.clusterName }}-linux
+    Environment: {{ .Values.environment }}
+    crms.io/os: linux
+# RECONSTRUCTED: from here to the end was not photographed; modelled on windows.yaml. Check against the original.
+{{- range $pool := .Values.linux.pools }}
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: {{ $pool.name }}
+  labels:
+    {{- include "np.labels" $ | nindent 4 }}
+spec:
+  template:
+    metadata:
+      labels:
+        crms.io/os: linux
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: linux
+      expireAfter: {{ $pool.expireAfter }}
+      terminationGracePeriod: 24h
+      requirements:
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: {{ toJson $pool.architectures }}
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: {{ toJson $pool.capacityTypes }}
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: {{ toJson $pool.instanceCategories }}
+        - key: karpenter.k8s.aws/instance-generation
+          operator: Gt
+          values: [{{ $pool.generationGreaterThan | quote }}]
+        - key: karpenter.k8s.aws/instance-size
+          operator: In
+          values: {{ toJson $pool.instanceSizes }}
+  disruption:
+    {{- include "np.disruption" (dict "pool" $pool "root" $) | nindent 4 }}
+  limits:
+    {{- toYaml $pool.limits | nindent 4 }}
+{{- end }}

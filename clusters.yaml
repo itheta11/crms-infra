@@ -1,0 +1,36 @@
+# Clusters (stamps) of the Platform platform. ONE Terraform/GitOps stamp: per cluster only these files differ
+#   terraform/platform/envs/<tfvars> + <backend>   AWS: account, region, AZs, VPC/subnets, zones, certificates
+#   gitops/clusters/<id>/values.yaml               GitOps: which tenants, apex owner, container registry
+# docs/regions.md (what is per region, what is global, how to add one). Checked by scripts/tests/test_clusters.py and
+# rendered offline by scripts/render-cluster.py --cluster <id> (scripts/validate.sh).
+#
+# Read by the Platform Hosting controller (platform_hosting/clusters.py), Admin › clusters, Ops › capacity and the Hosting
+# wizard. Their schema (05-hosting-space.md §5.3, snake_case or camelCase): id, title, region, account, status
+# (preparing | ready | draining), roles (platform = runs the hub; spaces = takes hosting spaces), zone, parent_domain,
+# platform_zone, infra_repo, infra_ref, argo_url, tester_url, data_residency; other keys are kept for other readers.
+# `stamp` is this repo's: where the cluster's files are (absent = no stamp files yet).
+clusters:
+  - id: crms-eks-poc
+    title: Platform cluster (US East)
+    region: us-east-1
+    account: "000000000000"
+    status: ready
+    roles: [platform, spaces]         # hosts the hub itself and hosting spaces
+    zone: example.internal
+    parent_domain: example.internal   # custom hosts must sit under it (05 §5.4), outside zone/platform_zone
+    platform_zone: platform.example.internal
+    infra_repo: your-org/crms-infra
+    infra_ref: main
+    argo_url: https://argocd.platform.example.internal
+    tester_url: http://sample-catalog-tester.sample-catalog.svc:8080
+    gateway_url: http://sample-gateway.sample-gateway.svc:8090
+    data_residency: none
+    foundry_region: ""
+    databricks_workspaces: []
+    notes: "Default. Shared internal ALB; Karpenter Linux + Windows pools."
+    stamp:
+      tfvars: terraform/platform/envs/poc.tfvars
+      backend: terraform/platform/envs/poc.backend.hcl
+      gitops: gitops/clusters/crms-eks-poc/values.yaml
+      tenants_tfvars: terraform/tenants/envs/poc.tfvars
+      availability_zones: [us-east-1a, us-east-1b]

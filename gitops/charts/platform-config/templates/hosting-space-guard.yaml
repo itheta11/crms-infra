@@ -1,0 +1,102 @@
+{{- /*
+S8 – admission for hosting spaces (namespaces labelled crms.io/hosting-space=true by the tenant chart, tenant.yaml
+`hosting: true`, written by the Platform Hosting controller). No other namespace matches: platform tenants and
+portal container apps are untouched (scripts/tests/kyverno-hosting-space proves both).
+RECONSTRUCTED: the ends of the messages of the sso-proxy args, env and port rules and of the pinned-image rule
+were cut off at the right edge of the photos; the rule expressions themselves are complete.
+*/ -}}
+{{- $g := .Values.hostingSpaceGuard -}}
+{{- $registry := required "containerGuard.registry is required" .Values.containerGuard.registry -}}
+{{- $image := required "hostingSpaceGuard.ssoProxyImage is required" $g.ssoProxyImage -}}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $image) }}{{ fail "hostingSpaceGuard.ssoProxyImage must be pinned by digest" }}{{ end -}}
+{{- if not (has $g.action (list "Deny" "Audit")) }}{{ fail "hostingSpaceGuard.action must be Deny or Audit" }}{{ end -}}
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: crms-hosting-space-guard
+  annotations:
+    policies.kyverno.io/title: Hosting spaces run only their own image and the platform's sign-in sidecar
+    policies.kyverno.io/description: >-
+      In a hosting space every image is {{ $registry }}/tenants/<namespace>@sha256:<digest>, except the platform's
+      sign-in sidecar (native sidecar sso-proxy, {{ $image }}), which is required unless the namespace label
+      crms.io/sso-mode is none, and may only read its settings from the platform's ConfigMap sso-proxy.
+spec:
+  validationActions: [{{ $g.action }}]
+  autogen:
+    podControllers:
+      controllers: ["deployments", "statefulsets", "daemonsets", "jobs", "cronjobs", "replicasets"]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        crms.io/hosting-space: "true"
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: ssoMode
+      # missing label = sign-in required (fail closed)
+      expression: >-
+        'crms.io/sso-mode' in namespaceObject.metadata.labels ? namespaceObject.metadata.labels['crms.io/sso-mode'] : 'shared'
+    - name: inits
+      expression: "has(object.spec.initContainers) ? object.spec.initContainers : []"
+    - name: sidecars
+      expression: "variables.inits.filter(c, c.name == 'sso-proxy')"
+    - name: others
+      expression: >-
+        object.spec.containers + variables.inits.filter(c, c.name != 'sso-proxy') +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: ownRepo
+      expression: "r'^{{ $registry | replace "." "\\\\." }}/tenants/' + object.metadata.namespace + r'@sha256:[0-9a-f]{64}$'"
+    - name: volumes
+      expression: "has(object.spec.volumes) ? object.spec.volumes : []"
+    - name: allowedEnv
+      expression: >-
+        {'OAUTH2_PROXY_CLIENT_ID': ['sso-proxy-oauth2', 'client-id'],
+         'OAUTH2_PROXY_CLIENT_SECRET': ['sso-proxy-oauth2', 'client-secret'],
+         'OAUTH2_PROXY_COOKIE_SECRET': ['sso-proxy-cookie', 'cookie-secret']}
+  validations:
+    # 1. images: own repo by digest (as the WP-25b container guard), for every container but the platform sidecar
+    - expression: "variables.others.all(c, c.image.matches(variables.ownRepo))"
+      messageExpression: >-
+        'Hosting spaces run only their own image, pinned by digest: {{ $registry }}/tenants/' + object.metadata.namespace +
+        '@sha256:<digest> (plus the platform sign-in sidecar). Found: ' +
+        variables.others.filter(c, !c.image.matches(variables.ownRepo)).map(c, c.name + '=' + c.image).join(', ')
+    # 2. the sidecar exists (unless sso.mode none), once, as a native sidecar, with the pinned image
+    - expression: "variables.ssoMode == 'none' || size(variables.sidecars) == 1"
+      messageExpression: >-
+        'This hosting space signs people in (sso.mode ' + variables.ssoMode + '): the pod needs exactly one native sidecar ' +
+        'initContainers[name=sso-proxy] (docs/tenant-onboarding.md §2b); found ' + string(size(variables.sidecars))
+    - expression: "variables.sidecars.all(c, c.image == '{{ $image }}' && has(c.restartPolicy) && c.restartPolicy == 'Always')"
+      message: "sso-proxy must be the platform's sign-in image {{ $image }} with restartPolicy: Always (native sidecar: it owns port {{ $g.ssoProxyPort }})."
+    # 3. its settings come only from the platform: --config from ConfigMap sso-proxy + one --upstream to localhost
+    - expression: >-
+        variables.sidecars.all(c, !has(c.command) && has(c.args) && size(c.args) == 2 &&
+          c.args[0] == '--config=/etc/sso-proxy/oauth2-proxy.cfg' &&
+          c.args[1].matches('^--upstream=http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}/$'))
+      message: "sso-proxy args must be exactly [--config=/etc/sso-proxy/oauth2-proxy.cfg, --upstream=http://127.0.0.1:<app port>/] and no command."
+    - expression: >-
+        variables.sidecars.all(c, !has(c.envFrom) &&
+          (has(c.env) ? c.env : []).all(e, e.name in variables.allowedEnv &&
+            has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            e.valueFrom.secretKeyRef.name == variables.allowedEnv[e.name][0] &&
+            e.valueFrom.secretKeyRef.key == variables.allowedEnv[e.name][1]))
+      message: "sso-proxy env may only be OAUTH2_PROXY_CLIENT_ID / _CLIENT_SECRET (Secret sso-proxy-oauth2) and OAUTH2_PROXY_COOKIE_SECRET (Secret sso-proxy-cookie)."
+    - expression: >-
+        variables.sidecars.all(c, has(c.volumeMounts) && size(c.volumeMounts) == 1 &&
+          c.volumeMounts[0].mountPath == '/etc/sso-proxy' &&
+          variables.volumes.exists(v, v.name == c.volumeMounts[0].name && has(v.configMap) && v.configMap.name == 'sso-proxy'))
+      message: "sso-proxy mounts exactly one volume, at /etc/sso-proxy, and it is the platform's ConfigMap sso-proxy."
+    - expression: >-
+        variables.sidecars.all(c, has(c.ports) && size(c.ports) == 1 && c.ports[0].containerPort == {{ $g.ssoProxyPort }})
+      message: "sso-proxy listens on port {{ $g.ssoProxyPort }} only (the one port the ALB may reach, tenant NetworkPolicy allow-from-gateway)."
+    # 4. nothing else may take the sidecar's place or look into it
+    - expression: "object.spec.containers.all(c, c.name != 'sso-proxy')"
+      message: "sso-proxy is a native sidecar (initContainers, restartPolicy: Always), not a regular container."
+    - expression: >-
+        variables.others.all(c, !has(c.ports) || c.ports.all(p, p.containerPort != {{ $g.ssoProxyPort }} && !has(p.hostPort)))
+      message: "Only the sign-in sidecar may use port {{ $g.ssoProxyPort }} in a hosting space (and no container may use a hostPort)."
+    - expression: "!has(object.spec.shareProcessNamespace) || object.spec.shareProcessNamespace == false"
+      message: "shareProcessNamespace is not allowed in a hosting space (the app could read the sign-in sidecar's secrets)."

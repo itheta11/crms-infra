@@ -1,0 +1,6 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
+apiVersion: v2
+name: platform-config
+description: StorageClasses, PriorityClasses, tenancy ValidatingAdmissionPolicies and Kyverno policies
+type: application
+version: 0.1.0

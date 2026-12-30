@@ -1,0 +1,207 @@
+{{- /*
+RECONSTRUCTED: original lines 1-66, 101-163 and 195-end were not photographed. They are written from
+docs/architecture.md section 5 (default deny; allow DNS, same namespace, ALB subnets, monitoring, external egress
+except all pod/node subnets; two-sided tenant allow lists). Copied from the photos: allow-from-sign-in (from
+"ingress:"), allow-from-gateway (up to "ports:"), allow-database-egress, the head of allow-from-tenants.
+*/ -}}
+{{- $t := include "tenant.name" . -}}
+{{- $dbCidrs := list -}}
+{{- range $c := splitList "," (default "" .Values.cluster.databaseCidrs) }}{{ with trim $c }}{{ $dbCidrs = append $dbCidrs . }}{{ end }}{{ end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+{{- if eq (include "tenant.signIn" .) "shell" }}
+---
+# WP-27: only the platform's corporate sign-in pod may call this app.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-sign-in
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.signInLayer.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sample-signin-signin
+{{- else }}
+---
+# North-south: the shared internal ALB (target-type ip) lives in the
+# load-balancer subnets.
+{{- if include "tenant.ssoSidecar" . }}
+# S8 hosting space with sso.mode {{ include "tenant.ssoMode" . }}: ONLY the sign-in sidecar's port, so every request passes
+# oauth2-proxy and the identity headers the app receives cannot be forged (the app's own port is not reachable).
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-gateway
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        {{- range $c := splitList "," (required "cluster.loadBalancerSubnetCidrs is required" .Values.cluster.loadBalancerSubnetCidrs) }}
+        - ipBlock:
+            cidr: {{ trim $c }}
+        {{- end }}
+      {{- if include "tenant.ssoSidecar" . }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.ssoProxy.port }} }
+      {{- end }}
+{{- end }}
+---
+# Prometheus scrapes tenant metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-monitoring
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+---
+# DNS always; everything outside the cluster unless network.allowExternalEgress is false.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    {{- if .Values.network.allowExternalEgress }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range $c := splitList "," (required "cluster.nodeSubnetCidrs is required" .Values.cluster.nodeSubnetCidrs) }}
+              - {{ trim $c }}
+              {{- end }}
+      {{- if $dbCidrs }}
+      # every port but PostgreSQL 5432 (see allow-database-egress)
+      ports:
+        - { protocol: TCP, port: 1, endPort: 5431 }
+        - { protocol: TCP, port: 5433, endPort: 65535 }
+        - { protocol: UDP, port: 1, endPort: 65535 }
+      {{- end }}
+    {{- end }}
+{{- if and .Values.network.allowDatabaseEgress $dbCidrs }}
+---
+# PostgreSQL to the shared Aurora (opt-in: network.allowDatabaseEgress). Credentials are per tenant.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-database-egress
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        {{- range $dbCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+{{- end }}
+{{- with .Values.network.allowIngressFromTenants }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-tenants
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              crms.io/tenant: {{ . }}
+        {{- end }}
+{{- end }}
+{{- with .Values.network.allowEgressToTenants }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-tenants
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              crms.io/tenant: {{ . }}
+        {{- end }}
+{{- end }}

@@ -1,0 +1,18 @@
+# RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed.
+provider:
+  name: aws
+sources:
+  - gateway-httproute
+policy: sync       # only touches records it created (TXT ownership)
+registry: txt
+serviceAccount:
+  create: true
+  name: external-dns # EKS Pod Identity association created by Terraform
+serviceMonitor:
+  enabled: true
+nodeSelector:
+  crms.io/node-role: system
+tolerations:
+  - key: CriticalAddonsOnly
+    operator: Exists
+    effect: NoSchedule

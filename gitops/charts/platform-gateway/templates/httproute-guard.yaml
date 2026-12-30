@@ -1,0 +1,133 @@
+{{- /*
+Tenants own only their own host/path on the shared gateway (docs/architecture.md section 5).
+RECONSTRUCTED: original lines 1-62 were not photographed (header, matchConstraints and the variables tenant,
+isPlatform, apex, apexOwner, subdomain, pathHost). They are written so that the photographed rules below work.
+The ends of several messages were cut off at the right edge of the photos as well; they are marked in the list
+in RECONSTRUCTION.md. Expressions are complete.
+*/ -}}
+{{- $domain := required "parentDomain is required" .Values.parentDomain -}}
+{{- $platformDomain := default $domain .Values.platformDomain -}}
+{{- $pathHost := "" -}}
+{{- if .Values.pathHostLabel }}{{ $pathHost = printf "%s.%s" .Values.pathHostLabel $domain }}{{ end -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: crms-tenant-route-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: crms.io/tenant, operator: Exists }
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes", "grpcroutes", "tlsroutes"]
+  variables:
+    - name: tenant
+      expression: "namespaceObject.metadata.labels['crms.io/tenant']"
+    - name: isPlatform
+      expression: "'crms.io/domain' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['crms.io/domain'] == 'platform'"
+    - name: hostLabel
+      expression: "'crms.io/host' in namespaceObject.metadata.labels ? namespaceObject.metadata.labels['crms.io/host'] : variables.tenant"
+    - name: subdomain
+      expression: "variables.hostLabel + (variables.isPlatform ? '.{{ $platformDomain }}' : '.{{ $domain }}')"
+    - name: apex
+      expression: "'{{ $domain }}'"
+    - name: apexOwner
+      expression: "'{{ .Values.apexOwner }}'"
+    - name: pathHost
+      expression: "'{{ $pathHost }}'"
+    # end of the reconstructed part
+    - name: underTenant
+      # every rule has ≥1 match, and every match is a PathPrefix/Exact path at /<tenant> or below
+      expression: >-
+        request.resource.resource == 'httproutes' &&
+        size(has(object.spec.rules) ? object.spec.rules : []) > 0 &&
+        object.spec.rules.all(r,
+          has(r.matches) && size(r.matches) > 0 &&
+          r.matches.all(m,
+            has(m.path) && has(m.path.value) &&
+            (!has(m.path.type) || m.path.type == 'PathPrefix' || m.path.type == 'Exact') &&
+            (m.path.value == '/' + namespaceObject.metadata.labels['crms.io/tenant'] ||
+             m.path.value.startsWith('/' + namespaceObject.metadata.labels['crms.io/tenant'] + '/'))))
+    - name: hostnames
+      expression: "has(object.spec.hostnames) ? object.spec.hostnames : []"
+    - name: signInOn
+      expression: "{{ ternary "true" "false" (and .Values.signInLayer.enabled (ne $pathHost "")) }}"
+    - name: tenantSignIn
+      expression: >-
+        'crms.io/sign-in' in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels['crms.io/sign-in'] == 'shell'
+    - name: rules
+      expression: "has(object.spec.rules) ? object.spec.rules : []"
+    - name: customHost
+      expression: >-
+        'crms.io/custom-host' in namespaceObject.metadata.labels ? namespaceObject.metadata.labels['crms.io/custom-host'] : ''
+    - name: ownHosts
+      # the hostnames below that only the namespace's own label/annotation decide (no shared host among them)
+      expression: "variables.customHost == '' ? [variables.subdomain] : [variables.subdomain, variables.customHost]"
+  validations:
+    - expression: "!variables.signInOn || !variables.tenantSignIn"
+      messageExpression: "'tenant ' + variables.tenant + ' has access.signIn: shell - the platform publishes it at https://' + variables.pathHost + '/' + variables.tenant + '; it may not have its own routes'"
+    - expression: "!variables.signInOn || !variables.hostnames.exists(h, h == variables.pathHost)"
+      messageExpression: "variables.pathHost + ' is published only through the platform corporate sign-in (WP-27); tenant routes on it are not allowed'"
+    - expression: "size(variables.hostnames) > 0"
+      message: "spec.hostnames is required on the shared gateway (catch-all routes are not allowed)."
+    - expression: >-
+        variables.hostnames.all(h, h in variables.ownHosts ||
+          (!variables.isPlatform && h == variables.apex) ||
+          (!variables.isPlatform && variables.pathHost != '' && h == variables.pathHost))
+      messageExpression: >-
+        (variables.customHost != '' ? 'hostnames may be ' + variables.customHost + ' (customHost) or as follows. ' : '') +
+        (variables.isPlatform
+        ? 'platform tenant: hostnames may only be ' + variables.subdomain
+        : variables.apexOwner != '' && variables.apexOwner != variables.tenant
+        ? 'hostnames may only be ' + variables.subdomain + ' (' + variables.apex + ' is reserved for tenant ' + variables.apexOwner + ')'
+          + (variables.pathHost != '' ? ' or ' + variables.pathHost + ' (path based, under /' + variables.tenant + ')' : '')
+        : 'hostnames may only be ' + variables.subdomain + ' (host based) or ' + variables.apex + (variables.apexOwner == variables.tenant ? ' (apex owner)' : ' (path based, under /' + variables.tenant + ')')
+          + (variables.pathHost != '' ? ' or ' + variables.pathHost + ' (path based, under /' + variables.tenant + ')' : ''))
+    - expression: >-
+        variables.customHost == '' ||
+        !(variables.customHost == '{{ $domain }}' || variables.customHost.endsWith('.{{ $domain }}') ||
+          variables.customHost == '{{ $platformDomain }}' || variables.customHost.endsWith('.{{ $platformDomain }}'))
+      messageExpression: "'namespace label crms.io/custom-host (' + variables.customHost + ') may not be in the platform zones {{ $domain }} / {{ $platformDomain }}'"
+    - expression: "variables.pathHost == '' || variables.subdomain != variables.pathHost"
+      messageExpression: "variables.pathHost + ' is the shared host for path-based apps; no tenant may own it host based (tenant ' + variables.tenant + ')'"
+    - expression: "variables.pathHost == '' || !variables.hostnames.exists(h, h == variables.pathHost) || variables.underTenant"
+      messageExpression: "'routes on ' + variables.pathHost + ' must be HTTPRoutes that only match PathPrefix/Exact paths under /' + variables.tenant"
+    - expression: >-
+        !variables.hostnames.exists(h, h == variables.apex) ||
+        variables.apexOwner == '' || variables.apexOwner == variables.tenant
+      messageExpression: "variables.apex + ' is reserved for tenant ' + variables.apexOwner + ' (platform value apexOwner); use ' + variables.subdomain"
+    - expression: >-
+        !variables.hostnames.exists(h, h == variables.apex) ||
+        (request.resource.resource == 'httproutes' &&
+         size(variables.rules) > 0 &&
+         variables.rules.all(r,
+           has(r.matches) && size(r.matches) > 0 &&
+           r.matches.all(m,
+             has(m.path) && has(m.path.value) &&
+             (!has(m.path.type) || m.path.type == 'PathPrefix' || m.path.type == 'Exact') &&
+             (variables.apexOwner == variables.tenant ||
+              m.path.value == '/' + variables.tenant || m.path.value.startsWith('/' + variables.tenant + '/')))))
+      messageExpression: >-
+        variables.apexOwner == variables.tenant
+        ? 'routes on ' + variables.apex + ' must use PathPrefix/Exact path matches (put the apex hostname in its own route)'
+        : 'routes on ' + variables.apex + ' must only match PathPrefix/Exact paths under /' + variables.tenant + ' (put the apex hostname in its own route)'
+    - expression: >-
+        object.spec.parentRefs.all(p,
+          p.name == '{{ .Values.gatewayName }}' &&
+          has(p.namespace) && p.namespace == '{{ .Release.Namespace }}' &&
+          has(p.sectionName) && p.sectionName == 'https')
+      message: "parentRefs must reference the shared gateway: {name: {{ .Values.gatewayName }}, namespace: {{ .Release.Namespace }}, sectionName: https}."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: crms-tenant-route-guard
+spec:
+  policyName: crms-tenant-route-guard
+  # RECONSTRUCTED: the photo ends at the line above
+  validationActions: ["Deny"]

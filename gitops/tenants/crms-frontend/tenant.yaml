@@ -1,0 +1,38 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
+# It mirrors gitops/tenants/crms-backend/tenant.yaml, whose allow list names this tenant.
+tenant: crms-frontend
+os: linux
+domain: apps
+
+owners:
+  team: crms
+  email: crms-team@example.internal
+  costCenter: CHANGE-ME
+
+resources:
+  quota:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.memory: 16Gi
+    pods: "30"
+
+network:
+  allowIngressFromTenants: []
+  allowEgressToTenants: [crms-backend]
+  allowExternalEgress: false
+  allowDatabaseEgress: false
+
+isolation:
+  dedicatedNodes: false
+
+access:
+  viewerRoleArns: []
+
+aws:
+  managedPolicyArns: [] # no AWS API calls
+
+app:
+  enabled: true
+  repoURL: git@github.com:your-org/crms-frontend.git
+  path: deploy/eks
+  targetRevision: main

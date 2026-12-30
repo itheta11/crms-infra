@@ -1,0 +1,73 @@
+# Tenant factory: one Argo CD Application per gitops/tenants/<name>/tenant.yaml.
+# The SAME file drives the AWS side (Terraform: IAM role, Pod Identity, SGs).
+# A regional cluster runs its own folder instead (cluster annotation tenants_dir, gitops/clusters/<cluster>/values.yaml;
+# absent = gitops/tenants, docs/regions.md).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: tenants
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true # deleting a tenant file never wipes a namespace by accident
+  generators:
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchExpressions:
+                  - { key: crms.io/environment, operator: Exists }
+          - git:
+              repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+              revision: '{{ .metadata.annotations.gitops_revision }}'
+              files:
+                - path: '{{ index .metadata.annotations "tenants_dir" | default "gitops/tenants" }}/*/tenant.yaml'
+  template:
+    metadata:
+      name: 'tenant-{{ .path.basename }}'
+      annotations:
+        # Server-side diff: Kubernetes fills defaults (HTTPRoute backendRefs group/kind/weight);
+        # comparing on the server stops Argo CD showing them as permanent OutOfSync noise (WP-04 step 6).
+        argocd.argoproj.io/compare-options: ServerSideDiff=true
+      labels:
+        crms.io/tenant: '{{ .path.basename }}'
+    spec:
+      project: platform
+      sources:
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          path: gitops/charts/tenant
+          helm:
+            releaseName: 'tenant-{{ .path.basename }}'
+            valueFiles:
+              - $values/{{ .path.path }}/tenant.yaml
+            valuesObject:
+              cluster:
+                name: '{{ .metadata.annotations.aws_cluster_name }}'
+                region: '{{ .metadata.annotations.aws_region }}'
+                parentDomain: '{{ .metadata.annotations.parent_domain }}'
+                tenantRoleArnPrefix: '{{ .metadata.annotations.tenant_role_arn_prefix }}'
+                # poc | test: picks app.pathByEnvironment.<environment> (else app.path) for the tenant's Application
+                environment: '{{ .metadata.annotations.environment }}'
+                loadBalancerSubnetCidrs: '{{ .metadata.annotations.load_balancer_subnet_cidrs }}'
+                # `index`: empty until terraform/platform is applied with database_cidrs (missingkey=error safe)
+                databaseCidrs: '{{ index .metadata.annotations "database_cidrs" }}'
+                nodeSubnetIds: '{{ .metadata.annotations.node_subnet_ids }}'
+                nodeSubnetCidrs: '{{ .metadata.annotations.node_subnet_cidrs }}'
+                karpenterNodeRoleLinux: '{{ .metadata.annotations.karpenter_node_role_linux }}'
+                karpenterNodeRoleWindows: '{{ .metadata.annotations.karpenter_node_role_windows }}'
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - ServerSideApply=true
+          - SkipDryRunOnMissingResource=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

@@ -1,0 +1,34 @@
+# prometheus-adapter: custom.metrics.k8s.io from the platform Prometheus, for tenant HPAs (type: Pods metrics).
+# A tenant ships a PodMonitor (Prometheus picks those up cluster-wide) and its metric is added to `rules.custom` here
+# by PR; nothing else is exposed. If the adapter is down, an HPA on these metrics holds its current count (never
+# scales to zero, never below minReplicas).
+
+prometheus:
+  url: http://kube-prometheus-stack-prometheus.monitoring.svc
+  port: 9090
+
+replicas: 1 # as Prometheus (1 in poc); 2 + podDisruptionBudget for prod
+
+nodeSelector:
+  kubernetes.io/os: linux
+  karpenter.sh/capacity-type: on-demand
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 256Mi }
+
+rules:
+  default: false # the chart's defaults expose every series; only what an HPA uses
+  custom:
+    # Platform orchestrator (tenant sample-agents, sample-users deploy/eks/orchestrator): assistant turns
+    # streaming now, per pod (gauge). HPA: Pods metric, target average 10.
+    - seriesQuery: 'platform_orchestrator_runs_in_flight{namespace!="",pod!=""}'
+      resources:
+        overrides:
+          namespace: { resource: namespace }
+          pod: { resource: pod }
+      name:
+        matches: "^platform_orchestrator_runs_in_flight$"
+        as: "platform_orchestrator_runs_in_flight"
+      metricsQuery: 'sum(<<.Series>>{<<.LabelMatchers>>}) by (<<.GroupBy>>)'
+  external: []

@@ -1,0 +1,130 @@
+# CloudWatch -> Prometheus (YACE) so the platform alerts can see AWS-side health:
+# shared ALB 5xx + target groups, Aurora capacity, ACM certificate expiry and
+# the model gateway's Foundry calls (log metrics, terraform/platform/observability.tf).
+# Read-only IAM via EKS Pod Identity (monitoring/cloudwatch-exporter).
+# Metric names: aws_<namespace>_<metric_snake>_<stat>, e.g.
+#   aws_applicationelb_httpcode_elb_5_xx_count_sum, aws_rds_acuutilization_maximum
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: cloudwatch-exporter
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: cloudwatch-exporter
+    spec:
+      project: platform
+      source:
+        repoURL: https://prometheus-community.github.io/helm-charts
+        chart: yet-another-cloudwatch-exporter
+        targetRevision: 0.39.1
+        helm:
+          releaseName: cloudwatch-exporter
+          valuesObject:
+            fullnameOverride: cloudwatch-exporter
+            serviceAccount:
+              create: true
+              name: cloudwatch-exporter # Pod Identity association (Terraform)
+            testConnection: false
+            serviceMonitor:
+              enabled: true
+              interval: 60s
+              timeout: 50s
+            nodeSelector:
+              kubernetes.io/os: linux
+            resources:
+              requests: { cpu: 50m, memory: 128Mi }
+              limits: { memory: 256Mi }
+            podSecurityContext:
+              runAsNonRoot: true
+              runAsUser: 65534   # image USER is "nobody" (non-numeric) - kubelet needs a numeric UID to enforce runAsNonRoot
+              runAsGroup: 65534
+              seccompProfile: { type: RuntimeDefault }
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: [ALL] }
+            extraArgs:
+              scraping-interval: 300
+            config: |-
+              apiVersion: v1alpha1
+              sts-region: {{ .metadata.annotations.aws_region }}
+              discovery:
+                jobs:
+                  # Shared internal ALB(s) created by the AWS Load Balancer Controller for this cluster.
+                  - type: AWS/ApplicationELB
+                    regions: [{{ .metadata.annotations.aws_region }}]
+                    searchTags:
+                      - key: elbv2.k8s.aws/cluster
+                        value: {{ .metadata.annotations.aws_cluster_name }}
+                    period: 60
+                    length: 300
+                    metrics:
+                      - { name: RequestCount, statistics: [Sum], nilToZero: true }
+                      - { name: HTTPCode_ELB_5XX_Count, statistics: [Sum], nilToZero: true }
+                      - { name: HTTPCode_Target_5XX_Count, statistics: [Sum], nilToZero: true }
+                      - { name: UnHealthyHostCount, statistics: [Maximum] }
+                      - { name: HealthyHostCount, statistics: [Minimum] }
+                  # Aurora Serverless v2 (terraform/data/*).
+                  - type: AWS/RDS
+                    regions: [{{ .metadata.annotations.aws_region }}]
+                    period: 60
+                    length: 300
+                    metrics:
+                      - { name: ServerlessDatabaseCapacity, statistics: [Average] }
+                      - { name: ACUUtilization, statistics: [Maximum] }
+                      - { name: DatabaseConnections, statistics: [Maximum] }
+                  # ACM publishes DaysToExpiry once a day.
+                  - type: AWS/CertificateManager
+                    # RECONSTRUCTED: original lines 89-98 were not photographed; everything from here to "length: 600" is a guess.
+                    regions: [{{ .metadata.annotations.aws_region }}]
+                    period: 86400
+                    length: 172800
+                    metrics:
+                      - { name: DaysToExpiry, statistics: [Minimum] }
+              customNamespace:
+                - name: model-gateway
+                  namespace: CRMS/ModelGateway
+                  regions: [{{ .metadata.annotations.aws_region }}]
+                  period: 300
+                  length: 600
+                  metrics:
+                    - { name: UpstreamRequests, statistics: [Sum], nilToZero: true }
+                    - { name: FoundryAuthRejected, statistics: [Sum], nilToZero: true }
+                    - { name: UpstreamServerErrors, statistics: [Sum], nilToZero: true }
+                # WP-28g: log metrics of the onboarding portal (terraform/platform/observability.tf, counts only).
+                - name: onboarding
+                  namespace: CRMS/Onboarding
+                  regions: [{{ .metadata.annotations.aws_region }}]
+                  period: 300
+                  length: 600
+                  metrics:
+                    - { name: CopilotCheckLicensed, statistics: [Sum], nilToZero: true }
+                    - { name: CopilotCheckNoLicence, statistics: [Sum], nilToZero: true }
+                    - { name: CopilotCheckUnknown, statistics: [Sum], nilToZero: true }
+                    - { name: CopilotCheckNotEmuAccount, statistics: [Sum], nilToZero: true }
+                    - { name: ShipWatchRuns, statistics: [Sum], nilToZero: true }
+                    - { name: ShipWatchRunFailed, statistics: [Sum], nilToZero: true }
+                    - { name: ShipWatchMerged, statistics: [Sum], nilToZero: true }
+                    - { name: ShipWatchTrackerErrors, statistics: [Sum], nilToZero: true }
+      destination:
+        server: "{{ .server }}"
+        namespace: monitoring
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

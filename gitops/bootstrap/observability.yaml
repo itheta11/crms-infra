@@ -1,0 +1,63 @@
+# Metrics + alerting + dashboards (Linux AND Windows nodes).
+# Logs and Container Insights are shipped by the EKS add-on
+# amazon-cloudwatch-observability (Terraform) - Fluent Bit for Linux + Windows.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: kube-prometheus-stack
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://prometheus-community.github.io/helm-charts
+          chart: kube-prometheus-stack
+          targetRevision: 92.14.1
+          helm:
+            releaseName: kube-prometheus-stack
+            valueFiles:
+              - $values/gitops/platform/kube-prometheus-stack/values.yaml
+            valuesObject:
+              grafana:
+                grafana.ini:
+                  server:
+                    root_url: 'https://grafana.{{ .metadata.annotations.platform_domain }}'
+              prometheus:
+                prometheusSpec:
+                  externalLabels:
+                    cluster: '{{ .metadata.annotations.aws_cluster_name }}'
+                    environment: '{{ .metadata.annotations.environment }}'
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+        # Platform dashboards + extras as plain manifests (Grafana home page etc.)
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          path: gitops/platform/monitoring
+      destination:
+        server: "{{ .server }}"
+        namespace: monitoring
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        managedNamespaceMetadata:
+          labels:
+            crms.io/gateway-access: "true"
+            pod-security.kubernetes.io/enforce: privileged # node-exporter / windows-exporter
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

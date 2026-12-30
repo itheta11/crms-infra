@@ -1,0 +1,6 @@
+# RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
+apiVersion: v2
+name: platform-gateway
+description: Shared internal ALB (Gateway API), route guard, platform routes and the corporate sign-in layer
+type: application
+version: 0.1.0

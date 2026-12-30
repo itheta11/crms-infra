@@ -1,0 +1,35 @@
+{{- range $name, $r := .Values.platformRoutes }}
+{{- if $r.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  namespace: {{ $r.namespace }}
+spec:
+  parentRefs:
+    - name: {{ $.Values.gatewayName }}
+      namespace: {{ $.Release.Namespace }}
+      sectionName: https
+  hostnames:
+    - {{ printf "%s.%s" $r.hostname (default $.Values.parentDomain $.Values.platformDomain) | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ $r.service }}
+          port: {{ $r.port }}
+---
+apiVersion: gateway.k8s.aws/v1
+kind: TargetGroupConfiguration
+metadata:
+  name: {{ $r.service }}
+  namespace: {{ $r.namespace }}
+spec:
+  targetReference:
+    name: {{ $r.service }}
+  defaultConfiguration:
+    targetType: ip
+    healthCheckConfig:
+      healthCheckPath: {{ $r.healthCheckPath }}
+      healthCheckProtocol: HTTP
+---
+{{- end }}
+{{- end }}

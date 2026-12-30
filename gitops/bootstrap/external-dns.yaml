@@ -1,0 +1,59 @@
+# external-dns: publishes HTTPRoute hostnames into the private Route53 zones
+# (parent_domain = apps, platform_domain = platform UIs).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: external-dns
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchExpressions:
+            - { key: crms.io/environment, operator: Exists }
+  template:
+    metadata:
+      name: external-dns
+    spec:
+      project: platform
+      sources:
+        - repoURL: https://kubernetes-sigs.github.io/external-dns
+          chart: external-dns
+          targetRevision: 1.23.0
+          helm:
+            releaseName: external-dns
+            valueFiles:
+              - $values/gitops/platform/external-dns/values.yaml
+            valuesObject:
+              txtOwnerId: '{{ .metadata.annotations.aws_cluster_name }}'
+              domainFilters:
+                - '{{ .metadata.annotations.parent_domain }}'   # apps
+                - '{{ .metadata.annotations.platform_domain }}' # platform UIs
+              extraArgs:
+                - '--aws-zone-type=private'
+                - '--zone-id-filter={{ .metadata.annotations.route53_zone_id }}'
+                - '--zone-id-filter={{ .metadata.annotations.platform_route53_zone_id }}'
+              env:
+                - name: AWS_DEFAULT_REGION
+                  value: '{{ .metadata.annotations.aws_region }}'
+        - repoURL: '{{ .metadata.annotations.gitops_repo_url }}'
+          targetRevision: '{{ .metadata.annotations.gitops_revision }}'
+          ref: values
+      destination:
+        server: "{{ .server }}"
+        namespace: external-dns
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        managedNamespaceMetadata:
+          labels:
+            pod-security.kubernetes.io/enforce: restricted
+        retry:
+          limit: 10
+          backoff: { duration: 30s, factor: 2, maxDuration: 10m }

@@ -1,0 +1,36 @@
+{{- /* RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed. */ -}}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: argocd-oidc
+  namespace: argocd
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: SecretStore, name: platform }
+  target:
+    name: argocd-oidc
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: argocd # argocd-cm may only reference secrets with this label
+  data:
+    - secretKey: client-secret
+      remoteRef:
+        key: {{ .Values.clusterName }}/platform/entra-app
+        property: client-secret
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: grafana-oidc
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: SecretStore, name: platform }
+  target:
+    name: grafana-oidc
+  data:
+    - secretKey: client-secret
+      remoteRef:
+        key: {{ .Values.clusterName }}/platform/entra-app
+        property: client-secret

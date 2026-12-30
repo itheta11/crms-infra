@@ -1,0 +1,20 @@
+{{- /* RECONSTRUCTED: this file is in the explorer tree (or named in docs/) but its content was not photographed. */ -}}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: alertmanager-teams
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: SecretStore, name: platform }
+  target:
+    name: alertmanager-teams
+  data:
+    - secretKey: client-secret
+      remoteRef:
+        key: {{ .Values.clusterName }}/platform/entra-app
+        property: client-secret
+    - secretKey: webhook-url
+      remoteRef:
+        key: {{ .Values.clusterName }}/platform/alertmanager
+        property: webhook-url

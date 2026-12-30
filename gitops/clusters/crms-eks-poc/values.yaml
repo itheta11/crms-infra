@@ -1,0 +1,4 @@
+# RECONSTRUCTED: content not photographed; written from gitops/clusters/README.md and docs/regions.md
+# (crms-eks-poc has an empty "annotations: {}", every absent key = the default).
+cluster: crms-eks-poc
+annotations: {}
