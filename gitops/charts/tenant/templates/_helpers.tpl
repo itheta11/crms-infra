@@ -44,12 +44,13 @@ app.kubernetes.io/managed-by: argocd
 app.kubernetes.io/part-of: crms-tenants
 {{- end -}}
 
-{{/* Where the tenant came from: "" | container-request ("Run a container" portal). */}}
+{{/* Where the tenant came from: platform (default) | container-request (also every tenant with images). */}}
 {{- define "tenant.source" -}}
-{{- $s := default "" .Values.source -}}
-{{- if not (has $s (list "" "container-request")) -}}
-{{- fail (printf "source %q must be empty or container-request" $s) -}}
+{{- $s := default "platform" .Values.source -}}
+{{- if not (has $s (list "platform" "container-request")) -}}
+{{- fail (printf "source %q must be platform or container-request" $s) -}}
 {{- end -}}
+{{- if .Values.images -}}{{- $s = "container-request" -}}{{- end -}}
 {{- $s -}}
 {{- end -}}
 
@@ -59,8 +60,10 @@ app.kubernetes.io/part-of: crms-tenants
 {{- if not (has $s (list "none" "shell")) -}}
 {{- fail (printf "access.signIn %q must be none or shell" $s) -}}
 {{- end -}}
-{{- if and (eq $s "shell") (not .Values.signInLayer.enabled) -}}
-{{- fail "access.signIn: shell needs signInLayer.enabled" -}}
+{{- if eq $s "shell" -}}
+{{- if ne .Values.os "linux" -}}{{- fail "access.signIn: shell is Linux only" -}}{{- end -}}
+{{- if ne (include "tenant.domain" .) "apps" -}}{{- fail "access.signIn: shell needs domain: apps" -}}{{- end -}}
+{{- if .Values.network.allowIngressFromTenants -}}{{- fail "access.signIn: shell cannot be combined with network.allowIngressFromTenants" -}}{{- end -}}
 {{- end -}}
 {{- $s -}}
 {{- end -}}
@@ -70,10 +73,18 @@ app.kubernetes.io/part-of: crms-tenants
 {{- printf "%s%s" (required "cluster.tenantRoleArnPrefix is required" .Values.cluster.tenantRoleArnPrefix) (include "tenant.name" .) -}}
 {{- end -}}
 
-{{/* S8 hosting space: "true" or empty. */}}
+{{/* S8 hosting space: "true" or empty. Refused combinations: docs/tenant-onboarding.md section 2b. */}}
 {{- define "tenant.hosting" -}}
+{{- if not (kindIs "bool" .Values.hosting) -}}{{- fail "hosting must be true or false" -}}{{- end -}}
 {{- if .Values.hosting -}}
+{{- $aws := default dict .Values.aws -}}
 {{- if ne .Values.os "linux" -}}{{- fail "hosting: true is Linux only" -}}{{- end -}}
+{{- if ne (include "tenant.domain" .) "apps" -}}{{- fail "hosting: true needs domain: apps" -}}{{- end -}}
+{{- if ne (include "tenant.source" .) "container-request" -}}{{- fail "hosting: true needs source: container-request" -}}{{- end -}}
+{{- if eq (include "tenant.signIn" .) "shell" -}}{{- fail "hosting: true cannot be combined with access.signIn: shell (use sso.mode)" -}}{{- end -}}
+{{- if or $aws.managedPolicyArns $aws.writableSecretPrefixes -}}{{- fail "hosting: true cannot set aws.managedPolicyArns or aws.writableSecretPrefixes" -}}{{- end -}}
+{{- if .Values.workloads.canManagePods -}}{{- fail "hosting: true cannot set workloads.canManagePods" -}}{{- end -}}
+{{- if eq (include "tenant.name" .) .Values.hostingController.namespace -}}{{- fail "the Hosting controller's own tenant cannot be a hosting space" -}}{{- end -}}
 true
 {{- end -}}
 {{- end -}}
@@ -82,12 +93,16 @@ true
 {{- define "tenant.ssoMode" -}}
 {{- $m := default "" .Values.sso.mode -}}
 {{- if include "tenant.hosting" . -}}
-{{- $m = default "shared" $m -}}
 {{- if not (has $m (list "shared" "app" "none")) -}}
-{{- fail (printf "sso.mode %q must be shared, app or none" $m) -}}
+{{- fail (printf "sso.mode %q must be shared, app or none (required with hosting: true)" $m) -}}
+{{- end -}}
+{{- if and (eq $m "app") (not .Values.sso.allowedGroups) -}}{{- fail "sso.mode: app needs sso.allowedGroups" -}}{{- end -}}
+{{- if and (ne $m "none") .Values.network.allowIngressFromTenants -}}{{- fail "network.allowIngressFromTenants needs sso.mode: none (callers would bypass the sign-in)" -}}{{- end -}}
+{{- range .Values.sso.allowedGroups -}}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9 ._@-]*$" (toString .)) -}}{{- fail (printf "sso.allowedGroups: %q is not a group name or id" (toString .)) -}}{{- end -}}
 {{- end -}}
 {{- $m -}}
-{{- else if or $m .Values.sso.allowedGroups -}}
+{{- else if or $m .Values.sso.allowedGroups .Values.sso.appRoles -}}
 {{- fail "sso needs hosting: true" -}}
 {{- end -}}
 {{- end -}}
@@ -104,6 +119,11 @@ true
 {{- fail (printf "customHost %q must be a lower-case FQDN" .) -}}
 {{- end -}}
 {{- if gt (len .) 63 -}}{{- fail "customHost must fit in a namespace label (63 characters)" -}}{{- end -}}
+{{- /* Not the shared zone itself nor a host directly in it (another tenant's or a platform host). */ -}}
+{{- $zone := $.Values.cluster.parentDomain -}}
+{{- if or (eq . $zone) (and (hasSuffix (printf ".%s" $zone) .) (not (contains "." (trimSuffix (printf ".%s" $zone) .)))) (hasSuffix (printf ".platform.%s" $zone) .) -}}
+{{- fail (printf "customHost %q is inside the platform's own zone" .) -}}
+{{- end -}}
 {{- . -}}
 {{- end -}}
 {{- end -}}

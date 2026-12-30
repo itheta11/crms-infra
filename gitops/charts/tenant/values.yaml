@@ -4,7 +4,8 @@ tenant: ""
 os: linux          # linux | windows
 hostLabel: ""      # default = tenant name
 domain: apps       # apps | platform
-source: ""         # container-request = created by the "Run a container" portal
+source: ""         # platform (default) | container-request ("Run a container" portal)
+images: {}         # pushFrom: { repo, githubSub } or builtBy: platform (docs/tenant-onboarding.md section 1)
 
 owners:
   team: ""
@@ -54,6 +55,10 @@ network:
   # own DB user (Secrets Manager <cluster>/<tenant>/postgres); this is the network half of the control.
   allowDatabaseEgress: false
 
+aws:
+  managedPolicyArns: []
+  writableSecretPrefixes: []
+
 workloads:
   # true -> the tenant's `workload` ServiceAccount may create/delete Pods, Services, PVCs and Secrets in its own
   # namespace (per-user workloads such as cloud workspaces). Off by default. See templates/workload-manager-rbac.yaml.
@@ -86,15 +91,16 @@ signInLayer:
 hosting: false
 customHost: ""
 sso:
-  mode: ""         # hosting only: shared (default) | app | none
+  mode: ""         # required with hosting: shared | app | none
   allowedGroups: []
+  appRoles: []     # app mode; read by the Hosting controller, not by this chart
 hostingController:
   namespace: hosting
   serviceAccount: workload
   clusterRole: platform-hosting-space
 ssoProxy:
-  # PLACEHOLDER digest: must equal hostingSpaceGuard.ssoProxyImage in gitops/charts/platform-config/values.yaml
-  image: "quay.io/oauth2-proxy/oauth2-proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # From docs/tenant-onboarding.md §2b; must equal hostingSpaceGuard.ssoProxyImage in gitops/charts/platform-config/values.yaml
+  image: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"
   port: 4180
   entraTenantId: db1e96a8-a3da-442a-930b-235cac24cd5c
   sharedClientId: b2f808fc-227f-444f-9fd8-dc76d5e573df

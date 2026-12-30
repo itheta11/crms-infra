@@ -34,7 +34,7 @@ spec:
   egress:
     - to:
         - podSelector: {}
-{{- if eq (include "tenant.signIn" .) "shell" }}
+{{- if and (eq (include "tenant.signIn" .) "shell") .Values.signInLayer.enabled }}
 ---
 # WP-27: only the platform's corporate sign-in pod may call this app.
 apiVersion: networking.k8s.io/v1
@@ -105,11 +105,11 @@ spec:
             matchLabels:
               app.kubernetes.io/name: prometheus
 ---
-# DNS always; everything outside the cluster unless network.allowExternalEgress is false.
+# DNS always.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-egress
+  name: allow-dns
   namespace: {{ $t }}
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
@@ -127,7 +127,20 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
-    {{- if .Values.network.allowExternalEgress }}
+{{- if .Values.network.allowExternalEgress }}
+---
+# Everything outside the cluster (network.allowExternalEgress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-external-egress
+  namespace: {{ $t }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -142,7 +155,7 @@ spec:
         - { protocol: TCP, port: 5433, endPort: 65535 }
         - { protocol: UDP, port: 1, endPort: 65535 }
       {{- end }}
-    {{- end }}
+{{- end }}
 {{- if and .Values.network.allowDatabaseEgress $dbCidrs }}
 ---
 # PostgreSQL to the shared Aurora (opt-in: network.allowDatabaseEgress). Credentials are per tenant.

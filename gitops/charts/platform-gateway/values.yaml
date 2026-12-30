@@ -56,11 +56,10 @@ signInLayer:
   secretKey: platform/entra-app # -> <clusterName>/platform/entra-app
   cookieName: _sample-signin_signin
   sessionHours: 8
-  # RECONSTRUCTED: both image digests were cut off in the photo, so only the tags are kept. Pin the digests again:
-  #   oauth2-proxy  @sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc01...
-  #   nginx         @sha256:e333a5b95605942b5e495645ee54fab02b112081de6dbe45...
-  oauth2ProxyImage: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5
+  # The digest was cut off in this file's photo; it is taken from docs/tenant-onboarding.md §2b (same version, same start).
+  oauth2ProxyImage: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916
   # Same digest-pinned image as the status page (no Docker Hub).
+  # RECONSTRUCTED: the digest was cut off (@sha256:e333a5b95605942b5e495645ee54fab02b112081de6dbe45...): pinned by tag only.
   routerImage: public.ecr.aws/nginx/nginx-unprivileged:1.30.6-alpine-slim
   # The router resolves web.<app>.svc.cluster.local per request.
   # RECONSTRUCTED: original line 66 to the end was not photographed.

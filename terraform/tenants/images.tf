@@ -1,8 +1,8 @@
 # RECONSTRUCTED: this file is in the explorer tree but its content was not photographed.
 # Written from variables.tf, outputs.tf and roles.tf. tenant.yaml:
-#   images.pushFrom: { repo: <name>, repoId: <numeric id> }   the team's repo (main) pushes with its own role
+#   images.pushFrom: { repo: <org>/<name>, githubSub: "repo:<org>@<orgId>/<name>@<repoId>" }   the team's repo (main) pushes with its own role
 #   images.builtBy: platform                                  sample-eks-store builds and pushes; no team role
-# The shape of pushFrom (repo + repoId) is a guess.
+# Exactly one of the two; the shape and the githubSub rule are in docs/tenant-onboarding.md section 1.
 
 locals {
   image_tenants = {
@@ -56,7 +56,7 @@ data "aws_iam_policy_document" "ecr_push_trust" {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_org}@${var.github_org_id}/${each.value.images.pushFrom.repo}@${each.value.images.pushFrom.repoId}:ref:refs/heads/main",
+        "${each.value.images.pushFrom.githubSub}:ref:refs/heads/main",
       ]
     }
   }
@@ -73,7 +73,8 @@ data "aws_iam_policy_document" "ecr_push" {
       "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload",
       "ecr:DescribeImages", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart",
     ]
-    resources = [aws_ecr_repository.tenant[each.key].arn]
+    # Not aws_ecr_repository.tenant[...].arn: unknown for a new tenant, and scripts/tenant-plan-guard.py blocks an unknown policy.
+    resources = ["arn:${local.partition}:ecr:${var.region}:${local.account_id}:repository/tenants/${each.key}"]
   }
 }
 
@@ -84,6 +85,21 @@ resource "aws_iam_role" "ecr_push" {
   assume_role_policy   = data.aws_iam_policy_document.ecr_push_trust[each.key].json
   max_session_duration = 3600
   tags                 = { "crms.io/tenant" = each.key }
+
+  lifecycle {
+    precondition {
+      condition = (
+        startswith(try(each.value.images.pushFrom.repo, ""), "${var.github_org}/") &&
+        can(regex("^repo:${var.github_org}@${var.github_org_id}/[A-Za-z0-9._-]+@[0-9]+$", each.value.images.pushFrom.githubSub)) &&
+        try(startswith(each.value.images.pushFrom.githubSub, "repo:${var.github_org}@${var.github_org_id}/${trimprefix(each.value.images.pushFrom.repo, "${var.github_org}/")}@"), false)
+      )
+      error_message = "gitops/tenants/${each.key}/tenant.yaml: images.pushFrom needs repo ${var.github_org}/<name> and githubSub repo:${var.github_org}@${var.github_org_id}/<name>@<repo id>."
+    }
+    precondition {
+      condition     = try(each.value.images.builtBy, null) == null
+      error_message = "gitops/tenants/${each.key}/tenant.yaml: images takes exactly one of pushFrom and builtBy."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "ecr_push" {

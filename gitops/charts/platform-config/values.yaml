@@ -37,6 +37,6 @@ containerGuard:
 # RECONSTRUCTED: original line 37 to the end was not photographed.
 hostingSpaceGuard:
   action: Deny
-  # PLACEHOLDER digest (all zeros): the real image was not visible. Must equal `ssoProxy.image` in the tenant chart.
-  ssoProxyImage: "quay.io/oauth2-proxy/oauth2-proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # From docs/tenant-onboarding.md §2b. Must equal `ssoProxy.image` in the tenant chart (scripts/validate.sh checks).
+  ssoProxyImage: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"
   ssoProxyPort: 4180

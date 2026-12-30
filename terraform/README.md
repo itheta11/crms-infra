@@ -4,11 +4,11 @@
 |---|---|
 | `bootstrap/` | copied (`backend.hcl` written to fit) |
 | `apps/sample-app-platform`, `apps/sample-eks-store`, `apps/sample-data-store` | copied, except `envs/*` and sample-data-store's `variables.tf` |
+| `apps/sample-users`, `apps/sample-catalog-manager` | copied; the second half of sample-catalog-manager's `main.tf` follows sample-users |
 | `ci/tenant-apply/` | `main.tf` copied up to line 69, the rest written to fit |
 | `tenants/` | `roles.tf`, `variables.tf`, `versions.tf`, `outputs.tf` copied; `main.tf`, `access.tf`, `hosting.tf`, `images.tf`, `envs/*` written to fit |
 | `platform/` | copied: the EKS cluster, Karpenter, DNS, IAM, monitoring, Argo CD bootstrap (some header comments and line ends written to fit) |
 | `data/catalogue-audit/` | copied, except `envs/poc.tfvars`: the shared Aurora database |
-| `apps/sample-catalog-manager`, `apps/sample-users` | **NOT PHOTOGRAPHED**, folder names only |
 
 Order for a new account: `bootstrap`, `platform`, `data/catalogue-audit`, the apps, `ci/tenant-apply`, `tenants`.
 

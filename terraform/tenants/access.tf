@@ -15,6 +15,7 @@ resource "aws_eks_access_entry" "viewer" {
   for_each      = local.viewers
   cluster_name  = data.aws_eks_cluster.this.name
   principal_arn = each.key
+  type          = "STANDARD" # the only type scripts/tenant-plan-guard.py accepts
 }
 
 resource "aws_eks_access_policy_association" "viewer" {

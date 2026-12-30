@@ -20,6 +20,7 @@ metadata:
     crms.io/sign-in: shell
     {{- end }}
     crms.io/dedicated-nodes: {{ .Values.isolation.dedicatedNodes | quote }}
+    {{- if and .Values.isolation.sharedNodePods (not .Values.isolation.dedicatedNodes) }}{{ fail "isolation.sharedNodePods needs isolation.dedicatedNodes: true" }}{{ end }}
     {{- if .Values.isolation.dedicatedNodes }}
     {{- range .Values.isolation.sharedNodePods }}
     {{- /* RECONSTRUCTED: the end of the next line (after "is not a pod name la") was cut off in the photo. */}}
