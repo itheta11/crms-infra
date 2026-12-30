@@ -1084,7 +1084,7 @@ data:
                 "uid": "prometheus"
               },
               "expr": "sum(aws_crms_onboarding_copilot_check_not_emu_account_sum)",
-              "legendFormat": "not a _shell account",
+              "legendFormat": "not a corporate account",
               "instant": false,
               "range": true
             }

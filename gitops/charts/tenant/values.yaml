@@ -102,8 +102,9 @@ ssoProxy:
   # From docs/tenant-onboarding.md §2b; must equal hostingSpaceGuard.ssoProxyImage in gitops/charts/platform-config/values.yaml
   image: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"
   port: 4180
-  entraTenantId: db1e96a8-a3da-442a-930b-235cac24cd5c
-  sharedClientId: b2f808fc-227f-444f-9fd8-dc76d5e573df
+  # PLACEHOLDER: replace both with the ids of your Entra tenant and app.
+  entraTenantId: 00000000-0000-0000-0000-00000000000a
+  sharedClientId: 00000000-0000-0000-0000-00000000000b
 
 # set by gitops/bootstrap/tenants.yaml
 cluster:

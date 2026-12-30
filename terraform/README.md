@@ -16,6 +16,8 @@ Before the first apply in a NEW account:
 
 * `data/catalogue-audit/imports.tf` adopts resources that exist only in the original account. Delete that file, or the plan fails.
 * `platform/envs/poc.tfvars` holds placeholder ids (account, VPC, subnets, certificates, admin role, egress IP). Replace all of them.
+* The GitHub organisation and repo ids, and the DNS ranges in `platform/dns.tf`, are placeholders too: search for `PLACEHOLDER`.
+  The complete list is in section 5 of `RECONSTRUCTION.md`.
 * The log group for the metric filters in `platform/observability.tf` exists only once the cluster writes logs: set
   `enable_log_metric_filters = false` for the first apply.
 * The secrets named in `platform/envs/poc.tfvars` (Git deploy keys) must exist in Secrets Manager first.

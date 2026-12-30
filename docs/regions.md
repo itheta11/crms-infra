@@ -39,7 +39,7 @@ and generates byte-identical Applications:
 
 | Per cluster / region (built or requested per stamp) | Global (shared by all clusters) |
 |---|---|
-| AWS account (landing zone) and VPC: routable subnets (control plane, ALB, resolver) + non-routable /20 node subnets with private NAT | Entra ID: one tenant, one Entra app (`AZ-AS-SPN-PT-N-app-catalogue`). Each cluster adds **redirect URIs** (`argocd.`, `grafana.`, `sample-signin.`) |
+| AWS account (landing zone) and VPC: routable subnets (control plane, ALB, resolver) + non-routable /20 node subnets with private NAT | Entra ID: one tenant, one Entra app (`your-entra-app`). Each cluster adds **redirect URIs** (`argocd.`, `grafana.`, `sample-signin.`) |
 | **TGW attachment** and routes to the corporate network (network team): kubectl, ALB, egress | GitHub: the org, the GitHub App, this repo (one `main` for all clusters), deploy keys (the private key is copied into each account's Secrets Manager) |
 | **DNS forwarders**: private Route53 zones + inbound resolver endpoint with fixed IPs; InfoBlox forward zones for `<id-zone>` → those IPs (ServiceNow) | Apiiro and SonarQube (scan the repos, not the clusters) |
 | ACM certificates (regional service): `<zone>`, `*.<zone>`, `sample-signin.<zone>`, `<platform_zone>` SANs | The hub (`sample-users`, `sample-agents`, onboarding, store) on crms-eks-poc; Admin and Ops show every cluster from `clusters.yaml` |

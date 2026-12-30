@@ -105,12 +105,26 @@ In the files, `RECONSTRUCTED:` marks text that was not in a photo and was writte
 
 ## 5. Replace before use
 
+The original environment's identifiers were replaced by placeholders, so nothing below works until you fill it in.
+Search for `PLACEHOLDER` to find the places in the code.
+
+| What | Placeholder | Where |
+|---|---|---|
+| Entra tenant id | `00000000-0000-0000-0000-00000000000a` | `gitops/platform/argocd`, `gitops/platform/kube-prometheus-stack`, `gitops/charts/tenant`, `gitops/charts/platform-gateway` (each `values.yaml`; use the same value in all four) |
+| Entra client id | `00000000-0000-0000-0000-00000000000b` | the same four files |
+| Admin e-mail | `platform-admin@example.internal`, `Platform-Admin@...` | `gitops/platform/argocd/values.yaml`, `gitops/platform/kube-prometheus-stack/values.yaml` |
+| GitHub organisation, its numeric id | `your-org`, `000000000` | `terraform/tenants/variables.tf`, `terraform/apps/*`, `terraform/ci/tenant-apply/envs/poc.tfvars` and others (they decide who may assume the AWS roles) |
+| GitHub repo ids | `000000001` to `000000005` | `terraform/apps/*/variables.tf` |
+| Corporate DNS ranges | `10.0.0.0/8`, `192.0.2.0/24` | `terraform/platform/dns.tf` (the original had ten ranges) |
+| Security group and rule ids | `sg-00000000000000001`, `sgr-0000000000000000x` | `terraform/data/catalogue-audit/imports.tf` |
+| Certificate subject | `C=XX`, `Your State`, `Your City`, `Your Organisation` | `scripts/generate-csr.sh` |
+| Domains | `example.internal`, `platform.example.internal` | everywhere |
+| Zone, resolver and certificate ids, IPs, Entra app name | `<...>`, `10.0.0.x`, `10.1.0.0/18`, `your-entra-app` | `docs/` only (descriptive text) |
+
+Also:
+
 * the oauth2-proxy digest (`docs/tenant-onboarding.md`, three `values.yaml` files) was read from a photo and not checked against quay.io
 * pin `routerImage` in `gitops/charts/platform-gateway/values.yaml` by digest
-* the original environment's identifiers: Entra tenant and client ids, Route53 zone ids, resolver id, certificate id, IP ranges,
-  domain names, the admin e-mail in `gitops/platform/argocd/values.yaml` and the Grafana values
-* the organisation and place names in the certificate subject of `scripts/generate-csr.sh`
-* the GitHub organisation, its numeric id and the repo ids in the Terraform variables (they decide who may assume the AWS roles)
 * `<repo-id>` in `terraform/ci/tenant-apply/envs/poc.tfvars`, the AWS account id, the state and feed bucket names
 * owners and cost centre in `gitops/tenants/*/tenant.yaml`
 * every id in `terraform/platform/envs/poc.tfvars` and `terraform/data/catalogue-audit/envs/poc.tfvars`

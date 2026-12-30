@@ -39,7 +39,7 @@ platformRoutes:
 
 # WP-27: corporate sign-in in front of every container app on <pathHostLabel>.<parentDomain> (sample-signin).
 # ONE central oauth2-proxy (namespace sample-signin-signin) owns the whole shared host: it signs people in with the
-# Entra app AZ-AS-SPN-PT-N-app-catalogue and forwards /<app>/... to http://web.<app>.svc:80/... with the
+# Entra app `your-entra-app` (placeholder name) and forwards /<app>/... to http://web.<app>.svc:80/... with the
 # signed-in person in X-Forwarded-Email / X-Forwarded-User (never tokens). Only tenants with
 # access.signIn: shell are reachable (NetworkPolicy both sides); tenant routes on the shared host are refused.
 # On since WP-27 (user 2026-11-14). Sign-in works once the redirect URI https://<pathHostLabel>.<parentDomain>/oauth2/callback
@@ -51,8 +51,9 @@ signInLayer:
   replicas: 2
   # Public identifiers of the Entra app (same as Argo CD / Grafana). The client secret is read by ESO from
   # Secrets Manager <clusterName>/platform/entra-app (property client-secret) into this namespace only.
-  clientId: b2f808fc-227f-444f-9fd8-dc76d5e573df
-  entraTenantId: db1e96a8-a3da-442a-930b-235cac24cd5c
+  # PLACEHOLDER: replace both with the ids of your Entra app and tenant.
+  clientId: 00000000-0000-0000-0000-00000000000b
+  entraTenantId: 00000000-0000-0000-0000-00000000000a
   secretKey: platform/entra-app # -> <clusterName>/platform/entra-app
   cookieName: _sample-signin_signin
   sessionHours: 8

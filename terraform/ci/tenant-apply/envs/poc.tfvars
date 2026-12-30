@@ -7,5 +7,5 @@ cluster_name      = "crms-eks-poc"
 state_bucket      = "crms-eks-tfstate-000000000000-us-east-1"
 tenants_state_key = "tenants/poc/terraform.tfstate"
 
-# PLACEHOLDER: replace <repo-id> with the numeric id of your crms-infra repo.
-github_sub = "repo:your-org@138891857/crms-infra@<repo-id>:ref:refs/heads/main"
+# PLACEHOLDER: replace 000000000 with the numeric id of your GitHub organisation and <repo-id> with that of your crms-infra repo.
+github_sub = "repo:your-org@000000000/crms-infra@<repo-id>:ref:refs/heads/main"

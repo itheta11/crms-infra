@@ -11,7 +11,8 @@ variable "github_sub_prefix" {
   # RECONSTRUCTED: the end of the next line (after "oidc/customizatio") was cut off in the photo
   description = "OIDC sub prefix of sample-users (repo uses immutable subjects: gh api repos/<org>/<repo>/actions/oidc/customization/sub)."
   type        = string
-  default     = "repo:your-org@138891857/sample-users@1452362940"
+  # PLACEHOLDER: replace the numeric GitHub organisation id (000000000) and repo id.
+  default = "repo:your-org@000000000/sample-users@000000002"
 }
 
 variable "ecr_repositories" {

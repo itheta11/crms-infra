@@ -376,7 +376,7 @@ def workspaces():
         (ob("copilot_check_licensed"), "licensed"),
         (ob("copilot_check_no_licence"), "no licence"),
         (ob("copilot_check_unknown"), "unknown (GitHub checks at sign-in)"),
-        (ob("copilot_check_not_emu_account"), "not a _shell account")],
+        (ob("copilot_check_not_emu_account"), "not a corporate account")],
         "What the portal learned when someone picked GitHub Copilot. 'unknown' is normal until the Copilot seat permission (README) is granted.",  # R: (README
         w=24, stack=True)
     return b

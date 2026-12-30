@@ -39,10 +39,11 @@ alertmanager:
           - webhook_url_file: /etc/alertmanager/secrets/alertmanager-teams/webhook-url
             send_resolved: true
             http_config:
+              # PLACEHOLDER: replace the client id (...000b) and the tenant id (...000a).
               oauth2:
-                client_id: b2f808fc-227f-444f-9fd8-dc76d5e573df
+                client_id: 00000000-0000-0000-0000-00000000000b
                 client_secret_file: /etc/alertmanager/secrets/alertmanager-teams/client-secret
-                token_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/token
+                token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-00000000000a/oauth2/v2.0/token
                 scopes: ["https://service.flow.microsoft.com//.default"]
 
 grafana:
@@ -55,12 +56,14 @@ grafana:
     auth.generic_oauth:
       enabled: true
       name: corporate (Entra ID)
-      client_id: b2f808fc-227f-444f-9fd8-dc76d5e573df
+      # PLACEHOLDER: replace the client id (...000b) and the tenant id (...000a).
+      client_id: 00000000-0000-0000-0000-00000000000b
       scopes: openid profile email
-      auth_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/authorize
-      token_url: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/oauth2/v2.0/token
+      auth_url: https://login.microsoftonline.com/00000000-0000-0000-0000-00000000000a/oauth2/v2.0/authorize
+      token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-00000000000a/oauth2/v2.0/token
       # everyone who can sign in may look; admins = e-mail allow-list (same person as Argo CD policy.csv)
-      role_attribute_path: "contains(['j.singh3@example.internal', 'J.Singh3@example.internal'], email) && 'Admin' || 'Viewer'"
+      # PLACEHOLDER: replace platform-admin@example.internal with your admin.
+      role_attribute_path: "contains(['platform-admin@example.internal', 'Platform-Admin@example.internal'], email) && 'Admin' || 'Viewer'"
   sidecar:
     dashboards:
       enabled: true

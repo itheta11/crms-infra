@@ -84,7 +84,8 @@ variable "github_org" {
 variable "github_org_id" {
   description = "Numeric id of github_org (immutable OIDC subjects: repo:<org>@<orgId>/<repo>@<repoId>)."
   type        = string
-  default     = "138891857"
+  # PLACEHOLDER: replace with the numeric id of your GitHub organisation (gh api orgs/<org> --jq .id).
+  default = "000000000"
 }
 
 variable "manage_tenant_images" {

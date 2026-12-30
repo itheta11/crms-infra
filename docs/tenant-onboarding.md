@@ -90,9 +90,9 @@ images:                     # optional (WP-16b): an image repo in corporate ECR 
                             # (WP-24b/25b: sample-eks-store builds the image; ECR tenants/<tenant> only, no team push role).
   pushFrom:
     repo: your-org/billing-api           # must be in your-org
-    githubSub: "repo:your-org@138891857/billing-api@123456789"
+    githubSub: "repo:your-org@000000000/billing-api@123456789"
                               # immutable GitHub OIDC sub prefix (org id + repo id), filled in by the portal;
-                              # must match ^repo:your-org@138891857/[A-Za-z0-9._-]+@[0-9]+$ — never the name-only form
+                              # must match ^repo:your-org@000000000/[A-Za-z0-9._-]+@[0-9]+$ — never the name-only form
                               # RECONSTRUCTED: original lines 95-99 (the rest of this comment) were not photographed.
 
 source: container-request   # optional (WP-25b): platform (default) | container-request. Container requests (and every
@@ -156,7 +156,7 @@ both `true` since WP-27; sign-in works once the redirect URI is on the Entra app
 
 ```
 browser (VPN) -> internal ALB, host sample-signin.example.internal (one route, path /, owned by namespace sample-signin-signin)
-  -> oauth2-proxy (Entra app AZ-AS-SPN-PT-N-app-catalogue; owns /oauth2/*; one callback /oauth2/callback)
+  -> oauth2-proxy (Entra app your-entra-app; owns /oauth2/*; one callback /oauth2/callback)
   -> router (nginx, same pod) /<app>/<rest> -> http://web.<app>.svc.cluster.local:80/<rest>
 ```
 

@@ -6,7 +6,8 @@ variable "github_sub_prefix" {
   # RECONSTRUCTED: the end of the next line (after "oidc/customizatio") was cut off in the photo
   description = "OIDC sub prefix of sample-eks-store (immutable subject: gh api repos/<org>/<repo>/actions/oidc/customization/sub)."
   type        = string
-  default     = "repo:your-org@138891857/sample-eks-store@1457597282"
+  # PLACEHOLDER: replace the numeric GitHub organisation id (000000000) and repo id.
+  default = "repo:your-org@000000000/sample-eks-store@000000001"
 }
 
 variable "tenant_repository_prefix" {

@@ -42,8 +42,9 @@ cd "$OUT"
 [[ -e "${YOUR_FQDN}.key" ]] && { echo "${OUT}/${YOUR_FQDN}.key already exists - refusing to overwrite"; exit 1; }
 
 umask 077
+# PLACEHOLDER: replace C, ST, L and O with the details of your organisation.
 openssl req -new -newkey rsa:2048 -nodes -out "${YOUR_FQDN}.csr" -keyout "${YOUR_FQDN}.key" \
-  -subj "/C=NL/ST=Zuid-Holland/L=Den Haag/O=corporate Information Technology International B.V./OU=${YOUR_DEPT_NAME}/CN=${YOUR_FQDN}" \
+  -subj "/C=XX/ST=Your State/L=Your City/O=Your Organisation/OU=${YOUR_DEPT_NAME}/CN=${YOUR_FQDN}" \
   -addext "subjectAltName=${YOUR_SANS}"
 chmod 600 "${YOUR_FQDN}.key"; chmod 644 "${YOUR_FQDN}.csr"
 

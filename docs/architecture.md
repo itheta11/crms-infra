@@ -1,10 +1,12 @@
 # CRMS multi-tenant EKS platform - architecture
 
+> Ids, IP ranges and the Entra app name in this document are placeholders (`<...>`, `10.0.0.x`, `your-entra-app`). Replace them with yours.
+
 | | |
 |---|---|
 | Account / profile | `000000000000` / `default` (private AWS account, `us-east-1`) |
 | Cluster | `crms-eks-poc`, EKS **1.37** (standard support until 2027-12) |
-| Domains | **Apps:** `example.internal` (zone `Z0960035186YLXOYM848F`) - one-stop shop, `<app>.example.internal`; `example.internal` itself is reserved for one tenant (`apexOwner`, currently `sample-users`). **Platform UIs:** `platform.example.internal` (zone `Z05970873OZH50Y9L7AUR`). Both Route53 **private** zones, reachable from corpnet (GlobalProtect) via InfoBlox forward zones → inbound resolver `10.0.156.53`, `10.0.156.117`. |
+| Domains | **Apps:** `example.internal` (zone `<apps-zone-id>`) - one-stop shop, `<app>.example.internal`; `example.internal` itself is reserved for one tenant (`apexOwner`, currently `sample-users`). **Platform UIs:** `platform.example.internal` (zone `<platform-zone-id>`). Both Route53 **private** zones, reachable from corpnet (GlobalProtect) via InfoBlox forward zones → inbound resolver `10.0.0.53`, `10.0.0.117`. |
 | Workloads | Linux **and** Windows, many unrelated applications ("tenants") |
 
 ## 1. Goals → design answers
@@ -24,8 +26,8 @@
 
 ```
 platform-VPC  vpc-00000000000000001   (no IGW - private only)
-├── 10.0.156.0/25 + 10.0.106.128/25  ROUTABLE  4 x /26 (1a,1b)  ~230 free IPs  -> reachable from corp network via TGW
-└── 10.100.128.0/18   NON-ROUTABLE  6 subnets        ~16k free IPs  -> egress via private NAT -> TGW
+├── 10.0.0.0/25 + 10.0.0.128/25  ROUTABLE  4 x /26 (1a,1b)  ~230 free IPs  -> reachable from corp network via TGW
+└── 10.1.0.0/18   NON-ROUTABLE  6 subnets        ~16k free IPs  -> egress via private NAT -> TGW
 ```
 
 Consequences:
@@ -47,11 +49,11 @@ flowchart TB
   DEV -- 443 --> CP
 
   subgraph VPC["platform-VPC (TGW attached, no IGW)"]
-    subgraph R["Routable 10.0.156.0/25 + 10.0.106.128/25"]
+    subgraph R["Routable 10.0.0.0/25 + 10.0.0.128/25"]
       ALB["Shared INTERNAL ALB\n(Gateway API 'shared', ACM TLS 1.3)"]
       CP["EKS API ENIs (private endpoint)"]
     end
-    subgraph NR["Non-routable 10.100.128.0/18"]
+    subgraph NR["Non-routable 10.1.0.0/18"]
       subgraph SYS["System MNG - Bottlerocket (tainted CriticalAddonsOnly)"]
         K[Karpenter] --- A[Argo CD] --- D[CoreDNS]
         L[AWS LB Controller] --- X[external-dns] --- E[External Secrets] --- KY[Kyverno]
@@ -178,8 +180,8 @@ docs/                        this document, onboarding, operations
 
 ```
 corpnet client -> InfoBlox (forward zones example.internal + platform.example.internal, availability "corpnet")
-   -> Route53 inbound resolver endpoint rslvr-in-895b650358c64a0db (10.0.156.53 / 10.0.156.117, SG: TCP/UDP 53 from corporate DNS CIDRs)
-   -> VPC resolver -> private hosted zones example.internal (Z0960035186YLXOYM848F) / platform.example.internal (Z05970873OZH50Y9L7AUR)
+   -> Route53 inbound resolver endpoint <resolver-endpoint-id> (10.0.0.53 / 10.0.0.117, SG: TCP/UDP 53 from corporate DNS CIDRs)
+   -> VPC resolver -> private hosted zones example.internal (<apps-zone-id>) / platform.example.internal (<platform-zone-id>)
    <- records written by external-dns from HTTPRoute hostnames (TXT ownership, policy sync)
 ```
 

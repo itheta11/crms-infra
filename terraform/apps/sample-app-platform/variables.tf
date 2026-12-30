@@ -20,8 +20,9 @@ variable "github_sub_prefixes" {
   description = "repo => OIDC sub prefix (before :ref:/:environment:)."
   type        = map(string)
   default = {
-    "crms-app-catalogue" = "repo:your-org@138891857/crms-app-catalogue@1446819406"
-    "sample-data-store"  = "repo:your-org@138891857/sample-data-store@1439851747"
+    # PLACEHOLDER: replace the numeric GitHub organisation id (000000000) and repo ids.
+    "crms-app-catalogue" = "repo:your-org@000000000/crms-app-catalogue@000000003"
+    "sample-data-store"  = "repo:your-org@000000000/sample-data-store@000000004"
     "crms-vdi-store"     = "repo:your-org/crms-vdi-store" # legacy name-based subject
   }
 }

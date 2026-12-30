@@ -21,9 +21,9 @@ locals {
   platform_route53_zone_id = local.dns_zone_ids[local.platform_domain]
 
   # CIDRs known to host corporate DNS / InfoBlox services (AWS@corporate DevKit guidance)
-  shell_dns_cidrs = [
-    "10.0.0.0/8", "134.0.0.0/8", "138.0.0.0/8", "144.0.0.0/8", "145.0.0.0/8",
-    "155.0.0.0/8", "156.0.0.0/8", "161.0.0.0/8", "172.0.0.0/8", "193.0.0.0/8",
+  corporate_dns_cidrs = [
+    # PLACEHOLDER: replace with the CIDRs of your DNS forwarders (192.0.2.0/24 is a documentation range).
+    "10.0.0.0/8", "192.0.2.0/24",
   ]
 }
 
@@ -64,7 +64,7 @@ resource "aws_security_group" "dns_inbound" {
 
 resource "aws_vpc_security_group_ingress_rule" "dns_inbound" {
   for_each = local.create_dns_endpoint ? {
-    for pair in setproduct(["tcp", "udp"], local.shell_dns_cidrs) : "${pair[0]}-${pair[1]}" => {
+    for pair in setproduct(["tcp", "udp"], local.corporate_dns_cidrs) : "${pair[0]}-${pair[1]}" => {
       protocol = pair[0]
       cidr     = pair[1]
     }

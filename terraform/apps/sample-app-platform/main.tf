@@ -232,7 +232,7 @@ resource "aws_iam_policy" "feed_read" {
 
 # ------------------------------------------------------------------ Aurora access
 # Moved to terraform/data/catalogue-audit (the whole Aurora cluster is managed there now). `removed` forgets the
-# rule from THIS state without deleting it; the data stack imports it (sgr-0bed4f7d0b090169d).
+# rule from THIS state without deleting it; the data stack imports it (sgr-00000000000000001).
 # Apply terraform/data/catalogue-audit FIRST, then this stack.
 removed {
   from = aws_vpc_security_group_ingress_rule.aurora_from_eks

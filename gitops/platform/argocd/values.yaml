@@ -18,10 +18,11 @@ configs:
     # The secret comes from Secrets Manager through the
     # end of the reconstructed part
     # ExternalSecret argocd/argocd-oidc (gitops/charts/platform-secrets).
+    # PLACEHOLDER: replace the tenant id (...000a) and the client id (...000b) with those of your Entra app.
     oidc.config: |
       name: corporate (Entra ID)
-      issuer: https://login.microsoftonline.com/db1e96a8-a3da-442a-930b-235cac24cd5c/v2.0
-      clientID: b2f808fc-227f-444f-9fd8-dc76d5e573df
+      issuer: https://login.microsoftonline.com/00000000-0000-0000-0000-00000000000a/v2.0
+      clientID: 00000000-0000-0000-0000-00000000000b
       clientSecret: $argocd-oidc:client-secret
       requestedScopes: [openid, profile, email]
   rbac:
@@ -30,9 +31,10 @@ configs:
     policy.default: role:readonly
     scopes: "[email]"
     # Entra may send the address in its original casing, so both forms are listed.
+    # PLACEHOLDER: replace platform-admin@example.internal with your admin (also in the Grafana values).
     policy.csv: |
-      g, j.singh3@example.internal, role:admin
-      g, J.Singh3@example.internal, role:admin
+      g, platform-admin@example.internal, role:admin
+      g, Platform-Admin@example.internal, role:admin
 
 controller:
   replicas: 1

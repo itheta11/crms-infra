@@ -11,7 +11,8 @@
 variable "app_ci_sub_pattern" {
   description = "OIDC subjects allowed (immutable subjects of the org's repos)."
   type        = string
-  default     = "repo:your-org@138891857/*"
+  # PLACEHOLDER: replace the numeric GitHub organisation id (000000000).
+  default = "repo:your-org@000000000/*"
 }
 
 variable "app_ci_job_workflow_ref" {
